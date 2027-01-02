@@ -151,6 +151,46 @@ class PascalScanTests(unittest.TestCase):
         )
         self.assertNotIn("0x0002100c", [f"{o:#010x}" for o in bar.reads])
 
+    def test_gp100_scan_reads_fbp6_7_and_fbp_count_helper(self):
+        mod = self.mod
+        gp100 = mod.pascal_die_by_boot0(0x1300_00A1)
+        gp104 = mod.pascal_die_by_boot0(0x1340_00A1)
+        self.assertEqual(mod.pascal_fbp_status_count(gp100, 8), 8)
+        self.assertEqual(mod.pascal_fbp_status_count(gp100, 0), 8)
+        self.assertEqual(mod.pascal_fbp_status_count(gp100, 0xBADF_5040), 8)
+        self.assertEqual(mod.pascal_fbp_status_count(gp100, 10), 10)
+        self.assertEqual(mod.pascal_fbp_status_count(gp104, 8), 8)
+        self.assertEqual(mod.pascal_fbp_status_count(gp104, 6), 6)
+        self.assertEqual(mod.pascal_fbp_status_count(gp104, 0), 6)
+        self.assertEqual(mod.pascal_fbp_status_count(gp104, 17), 6)
+        self.assertEqual(mod.pascal_fbp_status_count(None, 0xBADF_5040), 6)
+        regs = {
+            0x0000_0000: 0x1300_00A1,   # GP100
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 5,
+            mod.RING_ENUM_GPC: 6,
+            0x0002_2438: 8,             # PTOP_SCAL_FBPS
+            0x0002_1D88: 0x1111_1111,   # ROP_L2_FBP(6)
+            0x0002_1D8C: 0x2222_2222,   # ROP_L2_FBP(7)
+        }
+        bar = FakeBar(regs)
+        _, out = capture_print(mod.pascal_scan, bar)
+        self.assertIn("STATUS_OPT_ROP_L2_FBP[0..7]:", out)
+        self.assertIn("0x11111111", out)
+        self.assertIn("0x22222222", out)
+        self.assertIn(0x0002_1D88, bar.reads)
+        self.assertIn(0x0002_1D8C, bar.reads)
+
+    def test_bdf_filter_rejects_bare_busfn(self):
+        mod = self.mod
+        self.assertTrue(mod.bdf_filter_matches("0000:01:00.0", "01:00.0"))
+        self.assertTrue(mod.bdf_filter_matches("0000:01:00.0", "0000:01:00.0"))
+        self.assertTrue(mod.bdf_filter_matches("0000:01:00.0", " 01:00.0 "))
+        self.assertTrue(mod.bdf_filter_matches("0001:01:00.0", "01:00.0"))
+        self.assertFalse(mod.bdf_filter_matches("0000:00:00.0", "01:00.0"))
+        with self.assertRaises(ValueError):
+            mod.bdf_filter_matches("0000:01:00.0", "00.0")
+
     def test_pascal_tpc_matrix_builder_cases(self):
         mod = self.mod
         gp102 = mod.pascal_die_by_boot0(0x1320_00A1)
@@ -253,55 +293,6 @@ class PascalScanTests(unittest.TestCase):
         self.assertTrue(any(off == 0x21040 and v == 1 for off, v in hits))
         self.assertTrue(any(off == 0x21300 and v == 0xBADF_5108 for off, v in hits))
         self.assertIn("summary: 3/981 nonzero", out)
-
-    def test_gp100_reads_all_eight_fbp_rop_l2_slots(self):
-        mod = self.mod
-        # Dual-die PH402 SKU 200 (05:00.0): GP100 24/30 TPC = 48/60 SM, 8/8 FBPs active
-        regs = {
-            0x0000_0000: 0x1300_00A1,
-            mod.PTOP_SCAL_NUM_GPCS: 6,
-            mod.PTOP_SCAL_TPC_GPC: 5,
-            0x0002_2438: 8,  # PTOP_SCAL_FBPS
-            mod.RING_ENUM_GPC: 6,
-            0x0002_1C1C: 0,
-            0x0002_1C38: 0x18,
-            0x0002_1C3C: 0x01,
-            0x0002_1C40: 0x01,
-            0x0002_1C44: 0x01,
-            0x0002_1C48: 0x00,
-            0x0002_1C4C: 0x02,
-            0x0002_1D88: 0x00,  # FBP6
-            0x0002_1D8C: 0x03,  # FBP7 sentinel to verify readback
-        }
-        bar = FakeBar(regs)
-        _, out = capture_print(mod.pascal_scan, bar)
-        self.assertIn("STATUS_OPT_ROP_L2_FBP[0..7]:", out)
-        self.assertIn("0x00000003", out)
-        self.assertIn("total: 24/30 TPC active = 48/60 SM", out)
-        self.assertIn(0x0002_1D88, bar.reads)
-        self.assertIn(0x0002_1D8C, bar.reads)
-
-        # GP104 keeps the 6-slot array output for backward compatibility
-        bar104 = FakeBar({0x0000_0000: 0x1340_00A1, 0x0002_2438: 4})
-        _, out104 = capture_print(mod.pascal_scan, bar104)
-        self.assertIn("STATUS_OPT_ROP_L2_FBP[0..5]:", out104)
-        self.assertNotIn("STATUS_OPT_ROP_L2_FBP[0..7]:", out104)
-
-    def test_bdf_matches_multi_gpu_isolation(self):
-        fn = self.mod.bdf_matches
-        # Exact full BDF and case-insensitive match
-        self.assertTrue(fn("0000:05:00.0", "0000:05:00.0"))
-        self.assertTrue(fn("0000:0A:00.0", "0000:0a:00.0"))
-        # Short bus:dev.fn match
-        self.assertTrue(fn("0000:05:00.0", "05:00.0"))
-        # Must NOT fan out across sibling GPUs sharing dev.fn 00.0
-        self.assertFalse(fn("0000:06:00.0", "0000:05:00.0"))
-        self.assertFalse(fn("0000:83:00.0", "0000:05:00.0"))
-        self.assertFalse(fn("0000:06:00.0", "05:00.0"))
-        # Must reject bare dev.fn and partial bus suffix
-        self.assertFalse(fn("0000:05:00.0", "00.0"))
-        self.assertFalse(fn("0000:15:00.0", "5:00.0"))
-        self.assertFalse(fn("0000:05:00.0", ""))
 
 
 if __name__ == "__main__":

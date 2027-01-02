@@ -1,6 +1,6 @@
 # nv-uefi-unlocker 之 老黄刀法回退器  · [常见问题 FAQ](docs/faq.md) · [文档导航](docs/README.md) · [Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki)
 
-## UPDATE:2027-01-02 Pascal 解锁 TPC 开核成功，全系支持，理论上可推广到 Maxwell2 与 Volta 原理参考 https://aajax.top/2027/01/02/AGhostInTheFuseBox/
+## UPDATE:2027-01-02 Pascal 解锁 TPC 开核（GeForce 10 系实测；GP104 支持整 GPC；GP100/P100 实验性 allowlist，物理验证待做；GP108 仅拓扑/只读）
 ## UPDATE:2026/12/31 UTC+8 GTX 1650（TU106 版 `1f0a`）解锁成满血 TU106：14→36 SM（CUDA 核心 +157%）、7→18 TPC、3/3 GPC；Tensor / RT 阵列随 SM 全部恢复，Tensor 路径从死到活（HMMA 0.79→45.41/61.43 TFLOPS；Cyberpunk DLSS/RT ×1.39–3.54）——GTX 变 RTX！（[#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449)）
 ## UPDATE:2026/12/29 UTC+8 开核大赛，今天起正式开赛！（16/20/40全系支持，赶快抽奖吧）
 
@@ -58,7 +58,7 @@
 | **RTX 20** · Turing TU102/TU104/TU106（含 CMP 40HX/50HX） | ✅ FEAT `SS0/SS1`：FP16·FP32acc 张量半速解除（最高约 2×） | ✅ `tpc_unlock`（2080 Ti 34→36 TPC / 68→72 SM；2060 移动 30→34 SM）；✅ `gpc_unlock` 整 GPC 两段式 FLR（RTX 2060 30→44 SM 首证；其余 TU102/TU106 逐卡候选，无 FLR 卡不适用） | ✅ 默认开启（RTX 2070 OpenGL 路径 26–36×） | ✅ loader XVE pair，BAR1 可扩至 64 GiB |
 | **RTX 30** · Ampere GA10x（含 CMP 90HX） | ✅ FEAT `SS0/SS1`：FP16/BF16/TF32 半速解除（最高约 2×） | ❌ 当前无法回收（DSOV 封死 Row-0/1 re-sense；GA102 实验臂无实机成功，现场读回为 `ResenseBlocked`） | ✅ 默认开启（3080 Ti FE 27.95× 等） | ✅ 原生 ReBAR；loader 可放置/扩窗 |
 | **RTX 40** · Ada AD10x | ✅ FEAT `SS0/SS1`：FP16/BF16/TF32/FP8 半速解除（最高约 2×） | ⚠️ 仅 plain `[REC]` 切口：系统内 `ssdiag --ovr-race` 三阶段 OVR 复活（4050 20→24 SM、4080 76→80 SM、4090 128→130 SM 等）；`tpc_unlock`/整 GPC 不适用 | ✅ 默认开启（同 30 系寄存器路径；Ada 实测待补） | ✅ 原生 ReBAR；解锁事务后反序 XVE pair（4090 48G 可试 64 GiB 档，受平台窗口约束） |
-| **Pascal** · GP102/GP104/GP106（GTX 10 系 / Quadro / Tesla P；`--pascal-unlock`） | ❌（Pascal 无 FEAT 速率钳制） | ✅ **实测**：易失 Row 0/1 zero-sense + PMU DEVINIT replay 开 TPC（GTX 1080 Ti 28→30 SM、GTX 1060 3GB 9→10 SM、GTX 1070 15→20 SM；8 卡 10 系服务器 30/30 实测；全系支持，证据卡 allowlist 见 [Pascal 文档](docs/pascal-gp106-unlock.md)） | ◐ 待测（FECS Quadro override 有 Linux 实证） | ❌ 无 ReBAR |
+| **Pascal** · GP100/GP102/GP104/GP106/GP107/GP108（GTX 10 系 / Quadro / Tesla P；`--pascal-unlock`） | ❌（Pascal 无 FEAT 速率钳制） | ✅ **实测**（GeForce 10 系）：易失 Row 0/1 zero-sense + PMU DEVINIT replay 开 TPC（GTX 1080 Ti 28→30 SM、GTX 1060 3GB 9→10 SM、GTX 1070 15→20 SM；8 卡 10 系服务器 30/30 实测）；GP104 额外支持自洽整 GPC/PES/CP 释放，Quadro P4000 14→20 SM + 1→2 NVENC（两遍 Host XVE SW_RESET，replay/full 自动）；Windows 镜像车道另有 nvoc 格式 `romOverride00..FF` 片段支持（实验性、单遍）。**P100/GP100 为实验性 allowlist**（仅拓扑/规划/读回；物理 zero-sense 验证待做）。**GP108 仅拓扑/只读且不在 allowlist。** 证据卡 allowlist 见 [Pascal 文档](docs/pascal-gp106-unlock.md) | ◐ 待测（FECS Quadro override 有 Linux 实证） | ❌ 无 ReBAR |
 | **Volta / Maxwell 2** · GV100 / GM20x | ❌ | 🟡 **理论支持**：BIP3/DEVINIT 结构同源（Volta 只读扫描已归档 #649/#666；Maxwell 2 GM20x 走 `gm200_devinit_post` PMU DEVINIT 路径，熔丝映射待审计），TPC 开核待实机 | ❌ | ❌ |
 | Maxwell 1 / Kepler 及更早 / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — |
 
@@ -73,7 +73,7 @@
 - 开核只回收健康 `[OFF]` TPC，保留工厂 `[DEF]`/DISABLE_CP；强开 `[DEF]` 会导致驱动崩溃或非法地址错误（见 [Turing TPC 解锁矩阵](docs/turing-tpc-unlock-matrix.md)）。40 系 OVR 由系统内 `ssdiag --ovr-race`（Linux `diag-unlock.py --ovr-race`，步骤见 [FAQ](docs/faq.md#ovr-linux)）在驱动启用窗口执行，只能取消 plain `[REC]` 切口，`[OPT]`/`[DEF]`/整 GPC 禁用不可回收。
 - 16 系标准流程 = 四门 64 KB 金标 + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR（四门保持 OPEN；Windows 接受由下游 cmp30hx-unlocker 实测打通）；同时清三条 Gen3 禁用影子并应用 XVE/XP Gen3 策略/TLS。CMP 40HX 独立 Gen3 阶段默认关闭、仅离线实现（+2 SM/TPC 扩展延后），CMP 50HX Gen2 为研究档。
 - Quadro 默认开启（20/30/40 系；16 系跳过），只影响 `GL_LINE_SMOOTH`、`GL_LIGHT_MODEL_TWO_SIDE`、CAD 线框等特定硬件路径（约 26–39×），不是通用算力提升；`quadro = false` 或 `\tx-no-quadro.txt` 可关闭。
-- Pascal 解锁走主系统内 `ssdiag --pascal-unlock` / `diag-unlock.py --pascal-unlock`（易失 Row 0/1 zero-sense + PMU DEVINIT replay；无需 EFI loader；重启/断电即复原）；证据卡 allowlist 见 [Pascal 文档](docs/pascal-gp106-unlock.md)，`OPT_*_DEFECTIVE=0` 不是健康证明。
+- Pascal 解锁走主系统内 `ssdiag --pascal-unlock` / `diag-unlock.py --pascal-unlock`（易失 Row 0/1 zero-sense + PMU DEVINIT replay；无需 EFI loader；重启/断电即复原）；证据卡 allowlist 见 [Pascal 文档](docs/pascal-gp106-unlock.md)。GP104 支持整 GPC/PES/CP 释放（CP 镜像允许子集、容量不足 fail-closed）；P4000（1bb1，需 `--pascal-force-multi-tpc`）的 NVENC 两遍在 replay/full 自动（109+60 B payload、stage1 读回、Host XVE SW_RESET 保留态验证）；Windows `--pascal-delivery romoverride` 提供 nvoc 格式片段链（实验性、单遍、备份/恢复/整链读回）；GP100/P100 为实验性 allowlist（物理 zero-sense 验证待做，需 `--pascal-force-multi-tpc`，含只读 `0x211f8` 影子策略）；GP108 仅拓扑/只读；`OPT_*_DEFECTIVE=0` 不是健康证明。
 - Volta（GV100）与 Maxwell 2（GM20x）为理论支持：BIP3/DEVINIT 结构同源但尚未实机审计，当前仅只读扫描/RAW `--fuse-window`；不支持族：Maxwell 1 / Kepler 及更早 / GA100 / Hopper / RTX 50（Blackwell 引导链无 SEC2 段，载具不存在）。
 
 ## 社区成功反馈与复现

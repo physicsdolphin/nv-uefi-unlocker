@@ -547,6 +547,83 @@ falcgen synth --writes 0x409650=0xffffffff,0x1fa828=0 \
 
 ---
 
+### 4.6 `bip3-gen` — Pascal/Maxwell BIP3 devinit payload 合成
+
+V67 生成器只管 Falcon/SEC2 booter；Pascal/Maxwell 的开核载荷是 VBIOS BIT 'I'
+里的 BIP3 devinit 字节码，由 PMU DEVINIT app 执行。`bip3-gen` 是这条车道的通用
+生成器：输入任意 `地址=值` 写集（无固定写数/槽位上限），输出可直接交给 ROM
+补丁器（ssdiag `patch_image_with_payload` / CLI `--pascal-payload-file PATH`）的指令流。
+
+```bash
+# 等价于 GP104/GP102 全解锁 / GPC surface / P4000 two-pass 固定 builder 的字节
+falcgen bip3-gen --writes 0x21354=0,0x21414=0 --zero-sense --en-sw \
+  --shadows 1,1,4,1,1,1,1,1 --out payload.bin
+
+# 大列表 / 任意研究 offset / 检查某个 VBIOS 的空闲 padding 是否放得下
+falcgen bip3-gen --writes-file writes.txt --zero-sense --en-sw \
+  --shadows 1,1,4,1,1,1,1,1 --rom gp104.rom --out payload.bin
+falcgen bip3-gen --writes 0x21350=0,0x21354=0,0x2122c=0,0x21230=0 \
+  --zero-sense --en-sw --golden known-gpc-release.bin
+```
+
+选项与语义：
+
+- `--writes <a>=<v>,...` 可重复；`--writes-file <file>` 每行一组（`#` 注释），
+  地址/值均为十六进制（可带 `0x`），只有地址表示值 0。重复地址按调用顺序
+  依次写入（后写覆盖先写，可用于先写后恢复）。
+- `--zero-sense`：FUSECTRL `0x04000000 → 0x04000003 → delay 5 ms → 0 →
+  delay 5 ms`；`--en-sw`：`EN_SW_OVERRIDE(0x21040)=1`。
+- `--shadows <8 个十六进制值>`：按 `UNLOCK_SHADOWS` 顺序在调用者写集之后恢复
+  八只 Row 0/1 影子；`--skip-shadow <addr>` 跳过其中一只（如 GP100 只读
+  `0x211f8`）。若调用者 `--writes` 也写了某只影子且未 `--skip-shadow`，硬拒并
+  要求显式选择——不静默让恢复写覆盖调用者意图。
+- 输出是原始 BIP3 指令流，**不追加尾部 `0x71 DONE`**（由补丁器接 CALL/DONE
+  seam 并负责跨 chunk 跳转）。每条写默认 9 B `0x7A ZM_REG`；相邻递增地址
+  （`next == prev+4`）自动压成 `0x58 ZM_REG_SEQUENCE`（10+4N B，N≤255，超长
+  自动拆段）。`--seq-max <N>`（2..=255）降低每条序列上限——空闲槽小于一条长序列
+  时用它把序列切小（单条指令不能跨 CALL/DONE seam）；`--no-compact` 关闭压缩。
+- **容量判断**：生成器本身没有固定写数上限；上限来自 ROM 的空闲 `0x71` 区。
+  `--rom <vbios>` 按 ssdiag 补丁器同一规则走完 BIT 'I' 全部脚本、扫描可证空闲
+  的 `0x71` 段（≥8 B、非覆盖、非跳转目标），每用一段扣 4 B CALL+DONE seam，
+  且只在指令边界切分；例如 100 B + 31 B 两段 = 123 B 可用（约 13 条独立
+  9 B 写；连续 `0x58` 写按段打包为 96 B 段 22 条 + 27 B 段 5 条 = 27 条）。
+  输出会列出每段原始/可用字节和每个 chunk
+  的落点；放不下直接拒绝。`--inspect` 仅扫描 ROM padding 并打印每段容量与
+  可容纳写数（不生成 payload）。Windows 上完整 ROM 可由内置最小 NVAPI 封装
+  直接读取（不依赖 nvoc-cli / 外部进程 / 临时文件）：
+  ```bash
+  falcgen bip3-gen --rom nvapi --inspect              # 单卡时自动选中；多卡会拒绝并列卡
+  falcgen bip3-gen --rom nvapi --gpu-bus 0x03 --inspect   # 按 PCI bus 精确选择（推荐）
+  falcgen bip3-gen --rom nvapi --gpu 1 --inspect      # 0 起索引回退（多卡不推荐）
+  falcgen bip3-gen --rom stock.rom --inspect          # 手动落盘 ROM 同样支持
+  ```
+  内置封装加载 `nvapi64.dll`（旧驱动回退 `nvapi.dll`）→
+  `nvapi_QueryInterface` 解析 `NvAPI_Initialize` /
+  `NvAPI_EnumPhysicalGPUs` / `NvAPI_GPU_GetVbiosImage`（`0xFC13EE11`）/
+  `NvAPI_GPU_GetBusId` / `NvAPI_Unload`，用 V2 请求结构（stamp `0x20010`，
+  16 B）和容量阶梯（1,024,000 优先，之后 4 MiB 递减档）读取；镜像只在内存中
+  用于只读容量分析，不落盘、不打印字节。Linux 上可用
+  `python tools/diag-unlock.py --dump-vbios stock.rom` 尽力提取完整 ROM
+  （nvoc-cli 同款 pci-sysfs rom 车道，失败回退 BAR0 `NV_PROM`；两者都失败会
+  明确报告 `NvAPI_GPU_GetVbiosImage` 在 Linux 驱动中 NOT_IMPLEMENTED），
+  再传 `--rom stock.rom`。手动落盘得到的完整 ROM 仍含 NVIDIA 固件字节，属本地
+  不入库工件。`--max-bytes` 默认/硬上限 65535（16 位 BIP3 CALL/JUMP 目标空间）。
+- `--out` 落 payload 与 `<out>.manifest.txt`（写集、影子、指令直方图、sha256、
+  ROM fit、前置条件）；`--golden` 逐字节对拍；退出码 0/1/2 同其它子命令。
+- 安全门（构建期硬拒）：FUSECTRL 只允许白名单三值 `0x04000000/0x04000003/0`；
+  `FUSEADDR(0x21004)/FUSEWDATA(0x2100c)/FUSETIME_RD1/RD2/PGM1/PGM2(0x21010..1c)`
+  永不生成；会解析进 NV_FUSE 的高位 flag 变形地址拒绝。其它任意 offset（含
+  NV_FUSE 内非 allowlist 的 OPT 影子）允许生成并标研究用途提示；注意 ssdiag
+  补丁器的重校验 fuse gate 仍要求这类写在 stock baseline 中原样存在，否则需
+  另行走独立校验路径。读回是唯一成功判据，产物只是离线工件。
+- **产物边界（资产纪律）**：`bip3-gen` 的 payload 与 manifest 只含第一性原理
+  生成的 BIP3 操作码和调用者给定的数值（包括 `--shadows` 的数值），不含任何
+  NVIDIA VBIOS/固件字节；`--rom` 只读测量容量/列出地址区间，不把 ROM 字节写入
+  产物或 manifest。把 payload 补进完整 ROM 得到的 patched 镜像仍包含原厂 VBIOS
+  字节，属于本地不入库工件。
+
+---
+
 ## 5. 新 die 工作流（G3 recipe）
 
 以 TU116 为例（TU11x，debug key #6 族已破；无 golden，对拍对象 =

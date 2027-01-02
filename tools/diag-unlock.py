@@ -1133,6 +1133,22 @@ def select_matches_device_id(selector, device_id):
         return False
 
 
+def bdf_filter_matches(full_bdf, wanted):
+    """Match a sysfs full BDF against --bdf; reject bare function ids.
+
+    Accepts a normalized full BDF (0000:01:00.0) or a suffix at a colon
+    boundary (01:00.0 -> :01:00.0). A bare busfn such as 00.0 has no colon
+    and is rejected instead of matching every GPU ending in :00.0.
+    """
+    full = full_bdf.strip().lower()
+    want = wanted.strip().lower()
+    if ":" not in want:
+        raise ValueError(
+            f"--bdf {wanted!r} lacks ':' - use bus:device.function "
+            "(e.g. 01:00.0) or domain:bus:device.function (0000:01:00.0)")
+    return full == want or full.endswith(":" + want)
+
+
 def find_gpus():
     out = []
     root = "/sys/bus/pci/devices"
@@ -8117,20 +8133,33 @@ TOOL_VERSION = "0.9.12"
 
 
 # Pascal GP10x full-die geometry. widths[g] = TPC/GPC; sm_per_tpc is 1 on
-# GeForce GP10x and 2 on GP100 (P100). Kept separate from the Turing+ die
-# table because layout_desc/topology assume 2 SM/TPC and use different
-# STATUS_OPT arrays.
+# GeForce GP10x (128 CUDA cores/SM) and 2 on GP100/P100 (64 CUDA cores/SM).
+# GP100 packs 5-bit TPC slots and 2-bit PES slots per GPC; its OPT_*_DISABLE_CP
+# mirrors may be subsets of the main disable masks (15fa evidence:
+# OPT_TPC_DISABLE_CP=0x04000018 vs OPT_TPC_DISABLE=0x04008438) and
+# OPT_JTAGKEY_ACC_DIS (0x211f8) is R--4R read-only (L0 poison 0xbadf5040).
+# Kept separate from the Turing+ die table because layout_desc/topology assume
+# 2 SM/TPC and use different STATUS_OPT arrays.
 PASCAL_DIES = [
-    {"name": "GP100", "die_id": 0x130, "widths": (5,) * 6, "sm_per_tpc": 2, "tpc_slot_bits": 5},
-    {"name": "GP102", "die_id": 0x132, "widths": (5,) * 6, "sm_per_tpc": 1, "tpc_slot_bits": 5},
-    {"name": "GP104", "die_id": 0x134, "widths": (5,) * 4, "sm_per_tpc": 1, "tpc_slot_bits": 5},
-    {"name": "GP106", "die_id": 0x136, "widths": (5,) * 2, "sm_per_tpc": 1, "tpc_slot_bits": 5},
+    {"name": "GP100", "die_id": 0x130, "widths": (5,) * 6, "sm_per_tpc": 2,
+     "cores_per_sm": 64, "tpc_slot_bits": 5, "pes_slot_bits": 2,
+     "cp_mirror_subset": True, "surface_payload_always": True,
+     "skip_readonly_jtagkey_shadow": True},
+    {"name": "GP102", "die_id": 0x132, "widths": (5,) * 6, "sm_per_tpc": 1,
+     "cores_per_sm": 128, "tpc_slot_bits": 5},
+    {"name": "GP104", "die_id": 0x134, "widths": (5,) * 4, "sm_per_tpc": 1,
+     "cores_per_sm": 128, "tpc_slot_bits": 5, "pes_slot_bits": 3,
+     "cp_mirror_subset": True},
+    {"name": "GP106", "die_id": 0x136, "widths": (5,) * 2, "sm_per_tpc": 1,
+     "cores_per_sm": 128, "tpc_slot_bits": 5},
     # GP107/GP108 pack OPT_TPC_DISABLE/OPT_TPC_DEFECTIVE 3 bits per GPC
     # (gp107 dev_fuse.h: OPT_TPC_DISABLE_DATA[5:0], 2 GPCs x 3 TPCs; PR #653
     # light-scans: OPT_TPC_DISABLE=0x38 with only GPC1 off). The old fixed
     # 5-bit slot misdecoded those dies.
-    {"name": "GP107", "die_id": 0x137, "widths": (3,) * 2, "sm_per_tpc": 1, "tpc_slot_bits": 3},
-    {"name": "GP108", "die_id": 0x138, "widths": (3,), "sm_per_tpc": 1, "tpc_slot_bits": 3},
+    {"name": "GP107", "die_id": 0x137, "widths": (3,) * 2, "sm_per_tpc": 1,
+     "cores_per_sm": 128, "tpc_slot_bits": 3},
+    {"name": "GP108", "die_id": 0x138, "widths": (3,), "sm_per_tpc": 1,
+     "cores_per_sm": 128, "tpc_slot_bits": 3},
 ]
 
 PASCAL_FUSE_BASE = 0x0002_1000
@@ -8905,6 +8934,21 @@ PASCAL_ARRAYS = [
 ]
 
 
+def pascal_fbp_status_count(die, fbps_raw):
+    """Number of STATUS_OPT_ROP_L2_FBP slots to read (PR #655).
+
+    PTOP_SCAL_FBPS (0x22438) gives the FBP count when readable and in
+    (6, 16]; GP100/P100 has 8 FBPs (FBP6/7 at 0x21d88/0x21d8c), fallback 8
+    for die 0x130, otherwise 6.
+    """
+    if (fbps_raw is not None and _reg_readable(fbps_raw)
+            and 6 < fbps_raw <= 16):
+        return int(fbps_raw)
+    if die is not None and die["die_id"] == 0x130:
+        return 8
+    return 6
+
+
 def pascal_die_by_boot0(boot0):
     die_id = (boot0 >> 20) & 0xFFF
     for d in PASCAL_DIES:
@@ -9132,17 +9176,11 @@ def pascal_scan(bar):
     print("  --- Pascal topology status/OPT (read-only; STATUS bit=1 disabled/absent) ---")
     for name, off in PASCAL_STATUS_ROWS:
         print(f"  {name:<26} {off:#010x} = {_pascal_val(bar.rd(off))}")
-    ptop_fbps = bar.rd(0x0002_2438)
-    if _reg_readable(ptop_fbps) and 6 < (ptop_fbps & 0x1F) <= 16:
-        fbp_slots = ptop_fbps & 0x1F
-    elif die and die["die_id"] == 0x130:
-        fbp_slots = 8
-    else:
-        fbp_slots = 6
     status_tpc_gpc = []
+    fbp_count = pascal_fbp_status_count(die, bar.rd(0x0002_2438))
     for name, base, count in PASCAL_ARRAYS:
         if name == "STATUS_OPT_ROP_L2_FBP":
-            count = fbp_slots
+            count = fbp_count
         values = [bar.rd(base + 4 * i) for i in range(count)]
         print(f"  {name}[0..{count - 1}]: " + " ".join(_pascal_val(v) for v in values))
         if name == "STATUS_OPT_TPC_GPC":
@@ -9295,6 +9333,17 @@ PASCAL_UNLOCK_OPT_NVENC_DISABLE = 0x0002_1414  # DATA[1:0]: bit1 = NVENC1 cut
 PASCAL_UNLOCK_OPT_NVENC_DEFECTIVE = 0x0002_15DC
 PASCAL_UNLOCK_STATUS_OPT_NVENC = 0x0002_1D68
 PASCAL_UNLOCK_STATUS_OPT_TPC = 0x0002_1C38  # STATUS_OPT_TPC_GPC[0], 4 B apart
+# GP104 whole-GPC release surface (PR #630 / #674; addresses verified against
+# docs/pascal-gp104-fuse-reference.md + gp104-1b81 baseline dump).
+PASCAL_UNLOCK_OPT_GPC_DISABLE = 0x0002_1350
+PASCAL_UNLOCK_OPT_GPC_DISABLE_CP = 0x0002_122C
+PASCAL_UNLOCK_OPT_TPC_DISABLE_CP = 0x0002_1230
+PASCAL_UNLOCK_OPT_PES_DISABLE = 0x0002_1690
+PASCAL_UNLOCK_OPT_PES_DISABLE_CP = 0x0002_1694
+PASCAL_UNLOCK_OPT_GPC_DEFECTIVE = 0x0002_15C4
+PASCAL_UNLOCK_OPT_PES_DEFECTIVE = 0x0002_1698
+PASCAL_UNLOCK_STATUS_OPT_GPC = 0x0002_1C1C
+PASCAL_UNLOCK_STATUS_OPT_PES = 0x0002_1DBC  # STATUS_OPT_PES_GPC[0], 4 B apart
 PASCAL_UNLOCK_GPC_BASE = 0x0050_0000        # + g * 0x8000, FS_GPC at +0x2608
 PASCAL_UNLOCK_PTOP_SCRATCH1 = 0x0002_240C   # bit1 = DEVINIT_COMPLETED (0x2240C)
 # Evidence-backed card -> die allowlist (changing a constant is not a
@@ -9302,10 +9351,22 @@ PASCAL_UNLOCK_PTOP_SCRATCH1 = 0x0002_240C   # bit1 = DEVINIT_COMPLETED (0x2240C)
 #   10de:1c02 -> GP106 0x136 (PR #653, GTX 1060 3GB)
 #   10de:1b06 -> GP102 0x132 (PR #665 / #578, GTX 1080 Ti)
 #   10de:1b81 -> GP104 0x134 (PR #630 comments, GTX 1070)
+#   10de:1bb1 -> GP104 0x134 (PR #674, Quadro P4000; whole-GPC + two-pass
+#     NVENC1 evidence)
+#   10de:15f0/15f7/15f8/15f9/15fa -> GP100 0x130 (P100; local read-only
+#     evidence docs/evidence/gp100-15fa-ph402-32g/, zero-sense physical
+#     validation still pending; requires --force-multi-tpc because a full
+#     release touches >1 TPC and the 0x211f8 shadow is read-protected).
 PASCAL_UNLOCK_EVIDENCE_IDS = {
     0x1C02: 0x136,
     0x1B06: 0x132,
     0x1B81: 0x134,
+    0x1BB1: 0x134,
+    0x15F0: 0x130,
+    0x15F7: 0x130,
+    0x15F8: 0x130,
+    0x15F9: 0x130,
+    0x15FA: 0x130,
 }
 
 # The eight Row 0/1-derived OPT shadows (PR #653 / GP104 dev_fuse.h).
@@ -9318,6 +9379,21 @@ PASCAL_UNLOCK_SHADOWS = (
     0x0002_1640,  # OPT_SECURE_PMU_DEBUG_DIS
     0x0002_1644,  # OPT_SECURE_NVDEC_DEBUG_DIS
     0x0002_1648,  # OPT_SECURE_AUDIO_DEBUG_DIS
+)
+
+# OPT/shadow fuse registers the unlock payloads may write. Everything else in
+# the NV_FUSE block is refused unless it is a stock baseline write or FUSECTRL
+# with a whitelisted literal.
+PASCAL_UNLOCK_FUSE_ALLOWED = (
+    PASCAL_UNLOCK_EN_SW,
+    PASCAL_UNLOCK_OPT_TPC_DISABLE,
+    PASCAL_UNLOCK_OPT_NVENC_DISABLE,
+    PASCAL_UNLOCK_OPT_GPC_DISABLE,
+    PASCAL_UNLOCK_OPT_GPC_DISABLE_CP,
+    PASCAL_UNLOCK_OPT_TPC_DISABLE_CP,
+    PASCAL_UNLOCK_OPT_PES_DISABLE,
+    PASCAL_UNLOCK_OPT_PES_DISABLE_CP,
+    *PASCAL_UNLOCK_SHADOWS,
 )
 
 # The only FUSECTRL values any unlock path may ever write (PD_CTRL idle /
@@ -9793,8 +9869,9 @@ def pascal_unlock_fuse_gate(writes, baseline=None):
     """Validate the fuse-block writes of a decoded script (PR #653 rules).
 
     Allowed inside NV_FUSE 0x21000..0x21fff: FUSECTRL with one of the three
-    whitelist values written as a plain non-RMW literal, EN_SW_OVERRIDE,
-    OPT_TPC_DISABLE, OPT_NVENC_DISABLE and the eight shadows with the stock
+    whitelist values written as a plain non-RMW literal, the unlock allowlist
+    (EN_SW_OVERRIDE, OPT_TPC_DISABLE, OPT_NVENC_DISABLE, the GP104 GPC/TPC/PES
+    disable shadows + _CP mirrors, and the eight shadows) with the stock
     snapshot values the builder emits. RMW/indirect FUSECTRL writes are always refused (the
     firmware-only image lane has no host write hook). Anything else - and any
     FUSEWDATA/FUSEADDR/FUSETIME write in particular - refuses. `baseline`
@@ -9803,8 +9880,7 @@ def pascal_unlock_fuse_gate(writes, baseline=None):
     Returns a list of human-readable violation strings (empty = clean).
     """
     v = []
-    allowed = {PASCAL_UNLOCK_EN_SW, PASCAL_UNLOCK_OPT_TPC_DISABLE,
-               PASCAL_UNLOCK_OPT_NVENC_DISABLE, *PASCAL_UNLOCK_SHADOWS}
+    allowed = set(PASCAL_UNLOCK_FUSE_ALLOWED)
     for name, raw_addr, val, rmw in writes:
         # nouveau init_nvreg: clear low 2 bits; bits 31/30/29 are display
         # head/OR/link selectors adding runtime offsets. Normalize low bits and
@@ -10000,10 +10076,7 @@ class Bip3Vm:
                 "(CMD_WRITE=2 burns OTP permanently)")
         if (PASCAL_FUSE_BASE <= reg <= PASCAL_FUSE_END
                 and reg != PASCAL_UNLOCK_FUSECTRL
-                and reg not in (PASCAL_UNLOCK_EN_SW,
-                                PASCAL_UNLOCK_OPT_TPC_DISABLE,
-                                PASCAL_UNLOCK_OPT_NVENC_DISABLE,
-                                *PASCAL_UNLOCK_SHADOWS)):
+                and reg not in PASCAL_UNLOCK_FUSE_ALLOWED):
             raise PascalUnlockError(
                 f"replay refused: {name} writes NV_FUSE-block {reg:#010x} "
                 "outside the unlock allowlist")
@@ -10225,25 +10298,43 @@ def pascal_unlock_stock(bar, die):
 
     Returns dict with en_sw, opt_tpc_disable, opt_tpc_defective,
     status_opt_tpc[] (masked to die GPC count), gpc_fs[] and the eight
-    shadow values (None when a read is poison).
+    shadow values (None when a read is poison). GP104/GP100 also carry the
+    whole-GPC release surface (OPT_GPC/TPC/PES disable shadows + _CP
+    mirrors, GPC/PES DEFECTIVE, STATUS_OPT_GPC/PES).
+
+    GP100 policy for OPT_JTAGKEY_ACC_DIS (0x211f8): R--4R read-only (no
+    shadow write) and L0 reads return 0xbadf5040 [PRIV_VIOLATION]. That exact
+    poison is recorded as shadows[0]=None with jtagkey_shadow_poison=True;
+    the planner refuses any other poison. Payload omits the write and
+    readback skips the slot (documented constraint, not treated as 0/1).
     """
     n_gpc = len(die["widths"])
-    shadows = {}
-    for a in PASCAL_UNLOCK_SHADOWS:
-        v = bar.rd(a)
-        shadows[a] = None if not _reg_readable(v) else v
-    status = []
-    for g in range(n_gpc):
-        v = bar.rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g)
-        status.append(None if not _reg_readable(v) else v)
-    fs = []
-    for g in range(n_gpc):
-        v = bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608)
-        fs.append(None if not _reg_readable(v) else v)
+
     def rd(a):
         v = bar.rd(a)
         return None if not _reg_readable(v) else v
-    return {
+
+    jtagkey_readonly = bool(die.get("skip_readonly_jtagkey_shadow"))
+    jtagkey_poison = False
+    jtagkey_raw = None
+    shadows = {}
+    for a in PASCAL_UNLOCK_SHADOWS:
+        raw = bar.rd(a)
+        if a == PASCAL_UNLOCK_SHADOWS[0] and jtagkey_readonly:
+            jtagkey_raw = raw
+            if _reg_readable(raw):
+                shadows[a] = raw
+            elif raw == 0xBADF_5040:
+                shadows[a] = None
+                jtagkey_poison = True
+            else:
+                shadows[a] = None  # unexpected poison -> planner refuses
+        else:
+            shadows[a] = raw if _reg_readable(raw) else None
+    status = [rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g) for g in range(n_gpc)]
+    fs = [rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608)
+          for g in range(n_gpc)]
+    out = {
         "en_sw": rd(PASCAL_UNLOCK_EN_SW),
         "opt_tpc_disable": rd(PASCAL_UNLOCK_OPT_TPC_DISABLE),
         "opt_tpc_defective": rd(PASCAL_UNLOCK_OPT_TPC_DEFECTIVE),
@@ -10253,22 +10344,183 @@ def pascal_unlock_stock(bar, die):
         "status_opt_tpc": status,
         "gpc_fs": fs,
         "shadows": shadows,
+        "jtagkey_shadow_skipped": jtagkey_readonly,
+        "jtagkey_shadow_poison": jtagkey_poison,
+        "jtagkey_shadow_raw": jtagkey_raw,
     }
+    gpc_keys = ("opt_gpc_disable", "opt_gpc_disable_cp", "opt_tpc_disable_cp",
+                "opt_pes_disable", "opt_pes_disable_cp", "opt_gpc_defective",
+                "opt_pes_defective", "status_opt_gpc")
+    if die.get("pes_slot_bits", 0) > 0:
+        out.update({
+            "opt_gpc_disable": rd(PASCAL_UNLOCK_OPT_GPC_DISABLE),
+            "opt_gpc_disable_cp": rd(PASCAL_UNLOCK_OPT_GPC_DISABLE_CP),
+            "opt_tpc_disable_cp": rd(PASCAL_UNLOCK_OPT_TPC_DISABLE_CP),
+            "opt_pes_disable": rd(PASCAL_UNLOCK_OPT_PES_DISABLE),
+            "opt_pes_disable_cp": rd(PASCAL_UNLOCK_OPT_PES_DISABLE_CP),
+            "opt_gpc_defective": rd(PASCAL_UNLOCK_OPT_GPC_DEFECTIVE),
+            "opt_pes_defective": rd(PASCAL_UNLOCK_OPT_PES_DEFECTIVE),
+            "status_opt_gpc": rd(PASCAL_UNLOCK_STATUS_OPT_GPC),
+            "status_opt_pes": [rd(PASCAL_UNLOCK_STATUS_OPT_PES + 4 * g)
+                               for g in range(n_gpc)],
+        })
+    else:
+        out.update({k: None for k in gpc_keys})
+        out["status_opt_pes"] = None
+    return out
 
 
-def pascal_unlock_plan(die, stock):
+def parse_pascal_release_tpc_selectors(spec):
+    """Parse human-readable Pascal TPC selectors.
+
+    One selector is ``GPC<g>,TPC<t>`` or ``GPC<g>.TPC<t>`` (also ``:`` and
+    ``/``); multiple selectors may be separated by comma/semicolon/whitespace
+    or passed via repeated CLI flags. Examples: ``GPC0,TPC1``,
+    ``GPC0.TPC1,GPC5.TPC0``, ``GPC0,TPC1;GPC5,TPC0``.
+    """
+    def strip_prefix_ci(s, prefix):
+        if len(s) >= len(prefix) and s[:len(prefix)].lower() == prefix.lower():
+            return s[len(prefix):]
+        return None
+
+    def parse_num(what, raw):
+        if not raw or not raw.isascii() or not raw.isdigit():
+            raise PascalUnlockError(
+                f"bad {what} {raw!r}: expected decimal digits")
+        return int(raw, 10)
+
+    def parse_compact(tok):
+        sep = None
+        for i, ch in enumerate(tok):
+            if ch in ".:/":
+                if sep is not None:
+                    raise PascalUnlockError(
+                        f"unrecognized TPC selector {tok!r} "
+                        "(use GPC0,TPC1 or GPC0.TPC1)")
+                sep = i
+        if sep is None:
+            return None
+        left, right = tok[:sep], tok[sep + 1:]
+        g_raw = strip_prefix_ci(left, "GPC")
+        t_raw = strip_prefix_ci(right, "TPC")
+        if g_raw is None or t_raw is None:
+            raise PascalUnlockError(
+                f"unrecognized TPC selector {tok!r} (expected GPC<g>,TPC<t>)")
+        return (parse_num("GPC", g_raw), parse_num("TPC", t_raw))
+
+    tokens = []
+    cur = []
+    for ch in spec:
+        if ch in ",;\t\r\n ":
+            if cur:
+                tokens.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        tokens.append("".join(cur))
+    out = []
+    pending_gpc = None
+    for tok in tokens:
+        pair = parse_compact(tok)
+        if pair is not None:
+            if pending_gpc is not None:
+                raise PascalUnlockError(
+                    f"GPC{pending_gpc} has no TPC component before {tok!r} "
+                    f"(expected GPC{pending_gpc},TPC<n>)")
+            out.append(pair)
+            continue
+        g_raw = strip_prefix_ci(tok, "GPC")
+        if g_raw is not None:
+            if pending_gpc is not None:
+                raise PascalUnlockError(
+                    f"GPC{pending_gpc} has no TPC component before {tok!r} "
+                    f"(expected GPC{pending_gpc},TPC<n>)")
+            pending_gpc = parse_num("GPC", g_raw)
+            continue
+        t_raw = strip_prefix_ci(tok, "TPC")
+        if t_raw is not None:
+            if pending_gpc is None:
+                raise PascalUnlockError(
+                    f"TPC selector {tok!r} needs a preceding GPC<n> "
+                    "(expected GPC0,TPC1)")
+            out.append((pending_gpc, parse_num("TPC", t_raw)))
+            pending_gpc = None
+            continue
+        raise PascalUnlockError(
+            f"unrecognized TPC selector {tok!r} "
+            "(expected GPC0,TPC1 or GPC0.TPC1)")
+    if pending_gpc is not None:
+        raise PascalUnlockError(
+            f"GPC{pending_gpc} has no TPC component "
+            f"(expected GPC{pending_gpc},TPC<n>)")
+    if not out:
+        raise PascalUnlockError("empty TPC selector list")
+    return out
+
+
+def pascal_release_tpc_mask(die, selectors):
+    """Convert parsed (gpc, tpc) selectors into the raw release bitmask."""
+    slot = die["tpc_slot_bits"]
+    widths = die["widths"]
+    mask = 0
+    for g, t in selectors:
+        if g < 0 or g >= len(widths):
+            raise PascalUnlockError(
+                f"GPC{g} out of range for {die['name']} "
+                f"(valid GPC0..{len(widths) - 1})")
+        width = widths[g]
+        if t < 0 or t >= width:
+            raise PascalUnlockError(
+                f"GPC{g}.TPC{t} out of range for {die['name']} "
+                f"(GPC{g} has {width} TPC: TPC0..{width - 1})")
+        mask |= 1 << (slot * g + t)
+    return mask
+
+
+def resolve_pascal_release_mask(die, release_mask, selectors):
+    """Resolve --release-mask / --release-tpc (mutually exclusive)."""
+    if selectors:
+        if release_mask is not None:
+            raise PascalUnlockError(
+                "--release-mask and --release-tpc are mutually exclusive")
+        return pascal_release_tpc_mask(die, selectors)
+    return release_mask
+
+
+def pascal_unlock_plan(die, stock, release_mask=None):
     """Validate the stock state and derive the unlock plan + expected readback.
 
     Gates (PR #653 + GP104 lessons):
       - OPT_TPC_DISABLE must be nonzero (nothing to unlock otherwise)
       - every disabled TPC must be reachable (die TPC width per GPC)
+      - release_mask=None releases every stock-disabled TPC; an explicit
+        subset mask may only target stock-disabled, non-defective TPCs
       - OPT_TPC_DEFECTIVE bits must not overlap the released set, and
         DEFECTIVE=0 is NOT a health proof - the caller prints that warning
       - the eight shadows must be readable
       - EN_SW_OVERRIDE must start 0 (a 1 means already unlocked or not cold)
+      - GP104 (pes_slot_bits=3, cp_mirror_subset=True): releasing every TPC
+        bit of a fuse-disabled GPC also releases the whole GPC
+        (OPT_GPC_DISABLE + CP mirror) and its PES bits (+ CP mirror) only
+        when the stock cut and status map are fully self-consistent and no
+        DEFECTIVE bit blocks it. CP mirrors may be subsets of the main masks
+        (PR #674 P4000: all _CP=0), never supersets; mirrors are read back
+        to the expected values too.
+      - GP100 (pes_slot_bits=2, cp_mirror_subset=True): 6 GPC x 5 TPC x 2
+        SM/TPC. CP mirrors may be subsets of the main masks (15fa evidence),
+        never supersets; STATUS_OPT_GPC/TPC/PES must match the disable masks
+        for every GPC. TPC-only releases still use the surface payload so
+        zero-sense-reset GPC/PES shadows are restored and the CP mirror is
+        updated. OPT_JTAGKEY_ACC_DIS (0x211f8) exact poison 0xbadf5040 is
+        accepted as a read-protection constraint (write omitted/readback
+        skipped); any other poison is refused.
     """
     slot = die["tpc_slot_bits"]
     widths = die["widths"]
+    pes_w = die.get("pes_slot_bits", 0)
+    pes_mask = (1 << pes_w) - 1 if pes_w else 0
+    cp_subset = bool(die.get("cp_mirror_subset"))
     if stock["en_sw"] is None:
         raise PascalUnlockError("EN_SW_OVERRIDE unreadable - BAR0 poison")
     if stock["en_sw"] != 0:
@@ -10284,11 +10536,31 @@ def pascal_unlock_plan(die, stock):
     if stock["opt_tpc_defective"] is None:
         raise PascalUnlockError(
             "OPT_TPC_DEFECTIVE unreadable - cannot prove the defect gate")
+    valid_mask = 0
+    for g, width in enumerate(widths):
+        valid_mask |= ((1 << width) - 1) << (slot * g)
+    if mask & ~valid_mask:
+        raise PascalUnlockError(
+            f"OPT_TPC_DISABLE {mask:#x} has bits outside the die geometry "
+            f"({len(widths)} GPCs x {slot}-bit slots)")
+    if release_mask is None:
+        release_mask = mask
+    if release_mask < 0 or release_mask > 0xFFFF_FFFF:
+        raise PascalUnlockError(
+            f"release mask {release_mask:#x} is outside the u32 range")
+    if release_mask & ~valid_mask:
+        raise PascalUnlockError(
+            f"release mask {release_mask:#x} has bits outside the {die['name']} "
+            "geometry")
+    if release_mask & ~mask:
+        raise PascalUnlockError(
+            f"release mask {release_mask:#x} attempts to release TPCs that "
+            f"are not disabled in stock OPT_TPC_DISABLE {mask:#x}")
     defective = stock["opt_tpc_defective"]
     per_gpc = {}
     released = 0
     for g, width in enumerate(widths):
-        rel = (mask >> (slot * g)) & ((1 << width) - 1)
+        rel = (release_mask >> (slot * g)) & ((1 << width) - 1)
         def_g = (defective >> (slot * g)) & ((1 << width) - 1)
         if rel & def_g:
             raise PascalUnlockError(
@@ -10296,24 +10568,224 @@ def pascal_unlock_plan(die, stock):
                 f"{def_g:#x} - a defect-marked TPC must not be enabled")
         per_gpc[g] = rel
         released += bin(rel).count("1")
-    if released != bin(mask).count("1"):
-        raise PascalUnlockError(
-            f"OPT_TPC_DISABLE {mask:#x} has bits outside the die geometry "
-            f"({len(widths)} GPCs x {slot}-bit slots)")
     for a, v in stock["shadows"].items():
         if v is None:
+            if (a == PASCAL_UNLOCK_SHADOWS[0]
+                    and die.get("skip_readonly_jtagkey_shadow")):
+                if stock.get("jtagkey_shadow_raw") != 0xBADF_5040:
+                    raise PascalUnlockError(
+                        f"GP100 shadow {a:#x} OPT_JTAGKEY_ACC_DIS read "
+                        f"{stock.get('jtagkey_shadow_raw')} - expected "
+                        "PRIV_VIOLATION poison 0xbadf5040 (documented R--4R "
+                        "read-protection constraint); refusing unexpected poison")
+                continue
             raise PascalUnlockError(f"shadow {a:#x} unreadable - cannot "
                                     "snapshot/restore the Row 0/1 set")
+
+    # GP104/GP100 surface: every field must be readable before planning or
+    # verifying a release.
+    surface = None
+    status_pes = None
+    if pes_w > 0:
+        need = (
+            ("opt_gpc_disable", "OPT_GPC_DISABLE"),
+            ("opt_gpc_disable_cp", "OPT_GPC_DISABLE_CP"),
+            ("opt_tpc_disable_cp", "OPT_TPC_DISABLE_CP"),
+            ("opt_pes_disable", "OPT_PES_DISABLE"),
+            ("opt_pes_disable_cp", "OPT_PES_DISABLE_CP"),
+            ("opt_gpc_defective", "OPT_GPC_DEFECTIVE"),
+            ("opt_pes_defective", "OPT_PES_DEFECTIVE"),
+            ("status_opt_gpc", "STATUS_OPT_GPC"),
+        )
+        surface = {}
+        for key, label in need:
+            v = stock.get(key)
+            if v is None:
+                raise PascalUnlockError(
+                    f"{label} unreadable - cannot plan/verify {die['name']} "
+                    "whole-GPC surface release")
+            surface[key] = v
+        status_pes = stock.get("status_opt_pes")
+        if (not isinstance(status_pes, (list, tuple))
+                or len(status_pes) < len(widths)
+                or any(v is None for v in status_pes[:len(widths)])):
+            raise PascalUnlockError(
+                "STATUS_OPT_PES_GPC unreadable - cannot verify readback")
+
+    if surface is not None and cp_subset:
+        # GP100 (15fa evidence): mirrors may be subsets but never supersets;
+        # status must agree with the disable masks for every GPC.
+        gpc_mask = (1 << len(widths)) - 1
+        if surface["opt_gpc_disable"] & ~gpc_mask:
+            raise PascalUnlockError(
+                f"OPT_GPC_DISABLE {surface['opt_gpc_disable']:#x} has bits "
+                f"outside the {die['name']} geometry")
+        if surface["opt_gpc_disable_cp"] & ~surface["opt_gpc_disable"]:
+            raise PascalUnlockError(
+                f"OPT_GPC_DISABLE_CP {surface['opt_gpc_disable_cp']:#x} is not "
+                f"a subset of OPT_GPC_DISABLE "
+                f"{surface['opt_gpc_disable']:#x} - CP mirror inconsistent, "
+                "refusing surface release")
+        if surface["opt_tpc_disable_cp"] & ~mask:
+            raise PascalUnlockError(
+                f"OPT_TPC_DISABLE_CP {surface['opt_tpc_disable_cp']:#x} is not "
+                f"a subset of OPT_TPC_DISABLE {mask:#x} - CP mirror "
+                "inconsistent, refusing surface release")
+        if surface["opt_pes_disable_cp"] & ~surface["opt_pes_disable"]:
+            raise PascalUnlockError(
+                f"OPT_PES_DISABLE_CP {surface['opt_pes_disable_cp']:#x} is not "
+                f"a subset of OPT_PES_DISABLE "
+                f"{surface['opt_pes_disable']:#x} - CP mirror inconsistent, "
+                "refusing surface release")
+        if (surface["status_opt_gpc"] & gpc_mask) != (
+                surface["opt_gpc_disable"] & gpc_mask):
+            raise PascalUnlockError(
+                f"STATUS_OPT_GPC={surface['status_opt_gpc']:#x} does not "
+                f"match OPT_GPC_DISABLE={surface['opt_gpc_disable']:#x} for "
+                f"the {die['name']} geometry - inconsistent stock readback, "
+                "refusing surface release")
+        if surface["opt_pes_disable"] & ~((1 << (pes_w * len(widths))) - 1):
+            raise PascalUnlockError(
+                f"OPT_PES_DISABLE {surface['opt_pes_disable']:#x} has bits "
+                f"outside the {die['name']} geometry")
+        for g, width in enumerate(widths):
+            wmask = (1 << width) - 1
+            tpc_slot = (mask >> (slot * g)) & wmask
+            if stock["status_opt_tpc"][g] & wmask != tpc_slot:
+                raise PascalUnlockError(
+                    f"GPC{g}: STATUS_OPT_TPC_GPC{g}="
+                    f"{stock['status_opt_tpc'][g]:#x} does not match "
+                    f"OPT_TPC_DISABLE slot {tpc_slot:#x} - inconsistent stock "
+                    "readback, refusing surface release")
+            pes_shift = pes_w * g
+            pes_slot = (surface["opt_pes_disable"] >> pes_shift) & pes_mask
+            if status_pes[g] & pes_mask != pes_slot:
+                raise PascalUnlockError(
+                    f"GPC{g}: STATUS_OPT_PES_GPC{g}={status_pes[g]:#x} does "
+                    f"not match OPT_PES_DISABLE slot {pes_slot:#x} - "
+                    "inconsistent stock readback, refusing surface release")
+
+    released_gpcs = 0
+    released_pes = 0
+    whole = [False] * len(widths)
+    if surface is not None:
+        for g, width in enumerate(widths):
+            wmask = (1 << width) - 1
+            gpc_disabled = bool((surface["opt_gpc_disable"] >> g) & 1)
+            if not gpc_disabled or per_gpc[g] != wmask:
+                continue
+            pes_shift = pes_w * g
+            pes_slot = (surface["opt_pes_disable"] >> pes_shift) & pes_mask
+            if not cp_subset:
+                # Dies without cp_mirror_subset require CP mirrors to equal
+                # the main masks exactly. GP100/GP104 allow subsets; those
+                # were validated above.
+                if surface["opt_gpc_disable_cp"] != surface["opt_gpc_disable"]:
+                    raise PascalUnlockError(
+                        f"GPC{g}: OPT_GPC_DISABLE_CP "
+                        f"{surface['opt_gpc_disable_cp']:#x} != OPT_GPC_DISABLE "
+                        f"{surface['opt_gpc_disable']:#x} - CP mirror inconsistent, "
+                        "refusing whole-GPC release")
+                if surface["opt_tpc_disable_cp"] != mask:
+                    raise PascalUnlockError(
+                        f"GPC{g}: OPT_TPC_DISABLE_CP "
+                        f"{surface['opt_tpc_disable_cp']:#x} != OPT_TPC_DISABLE "
+                        f"{mask:#x} - CP mirror inconsistent, refusing whole-GPC "
+                        "release")
+                if surface["opt_pes_disable_cp"] != surface["opt_pes_disable"]:
+                    raise PascalUnlockError(
+                        f"GPC{g}: OPT_PES_DISABLE_CP "
+                        f"{surface['opt_pes_disable_cp']:#x} != OPT_PES_DISABLE "
+                        f"{surface['opt_pes_disable']:#x} - CP mirror inconsistent, "
+                        "refusing whole-GPC release")
+            if per_gpc[g] != wmask or (
+                    (mask >> (slot * g)) & ((1 << width) - 1)) != wmask:
+                raise PascalUnlockError(
+                    f"GPC{g}: OPT_TPC_DISABLE slot is not the full {wmask:#x} "
+                    "mask - stock cut is not a clean whole-GPC disable, "
+                    "refusing release")
+            if pes_slot != pes_mask:
+                raise PascalUnlockError(
+                    f"GPC{g}: OPT_PES_DISABLE slot {pes_slot:#x} is not the "
+                    f"full {pes_mask:#x} mask - stock cut is not a clean "
+                    "whole-GPC disable, refusing release")
+            if not ((surface["status_opt_gpc"] >> g) & 1):
+                raise PascalUnlockError(
+                    f"GPC{g}: STATUS_OPT_GPC={surface['status_opt_gpc']:#x} "
+                    f"does not show the GPC disabled while OPT_GPC_DISABLE="
+                    f"{surface['opt_gpc_disable']:#x} does - inconsistent "
+                    "stock readback, refusing release")
+            if stock["status_opt_tpc"][g] & wmask != wmask:
+                raise PascalUnlockError(
+                    f"GPC{g}: STATUS_OPT_TPC_GPC{g}="
+                    f"{stock['status_opt_tpc'][g]:#x} does not show all TPCs "
+                    f"disabled while OPT_TPC_DISABLE={mask:#x} does - "
+                    "inconsistent stock readback, refusing release")
+            if status_pes[g] & pes_mask != pes_mask:
+                raise PascalUnlockError(
+                    f"GPC{g}: STATUS_OPT_PES_GPC{g}={status_pes[g]:#x} does "
+                    f"not show all PES disabled while OPT_PES_DISABLE="
+                    f"{surface['opt_pes_disable']:#x} does - inconsistent "
+                    "stock readback, refusing release")
+            if (surface["opt_gpc_defective"] >> g) & 1:
+                raise PascalUnlockError(
+                    f"GPC{g}: OPT_GPC_DEFECTIVE="
+                    f"{surface['opt_gpc_defective']:#x} marks this GPC "
+                    "defective - refusing release")
+            pes_def = (surface["opt_pes_defective"] >> pes_shift) & pes_mask
+            if pes_def:
+                raise PascalUnlockError(
+                    f"GPC{g}: released PES {pes_mask:#x} overlap "
+                    f"OPT_PES_DEFECTIVE {pes_def:#x} - defect-marked PES must "
+                    "stay off")
+            released_gpcs |= 1 << g
+            released_pes |= pes_mask << pes_shift
+            whole[g] = True
+
+    fs_vals = stock["gpc_fs"]
+    if len(fs_vals) < len(widths):
+        raise PascalUnlockError("GPC_FS snapshot shorter than die geometry")
     for g in range(len(widths)):
-        if stock["status_opt_tpc"][g] is None or stock["gpc_fs"][g] is None:
+        if stock["status_opt_tpc"][g] is None:
             raise PascalUnlockError(
                 f"GPC{g} STATUS_OPT_TPC/GPC_FS unreadable - cannot verify readback")
+    fs_readable = [f for f in fs_vals[:len(widths)] if f is not None]
+    if any(f is None for f in fs_vals[:len(widths)]):
+        if surface is not None:
+            allow_dead = (surface["opt_gpc_disable"] != 0
+                          and len(fs_readable) > 0)
+            if not allow_dead:
+                for g, f in enumerate(fs_vals[:len(widths)]):
+                    if f is None:
+                        raise PascalUnlockError(
+                            f"GPC{g} STATUS_OPT_TPC/GPC_FS unreadable - cannot "
+                            "verify readback")
+        # Non-surface dies (GP102/GP106/GP107/GP108): PGRAPH can be gated so
+        # GPC_FS is poison at stock. The expected low byte is derivable from
+        # OPT_TPC_DISABLE + die geometry; the real GPC_FS readback is still
+        # attempted after the driver re-enables PGRAPH.
+    fs_high = (fs_readable[0] & ~0xFF) if fs_readable else 0x0004_0000
     exp_status = []
     exp_fs = []
     for g, width in enumerate(widths):
         s = stock["status_opt_tpc"][g]
         exp_status.append(s & ~per_gpc[g] & ((1 << width) - 1))
-        f = stock["gpc_fs"][g]
+        if whole[g]:
+            # A released GPC re-enumerates with all TPCs live (step4d:
+            # FS_GPC=0x00040005 on all four GPCs), not stock_low + live.
+            exp_fs.append((fs_high & ~0xFF) | width)
+            continue
+        f = fs_vals[g]
+        if f is None:
+            if surface is None:
+                wmask = (1 << width) - 1
+                stock_disabled = (mask >> (slot * g)) & wmask
+                after_disabled = stock_disabled & ~per_gpc[g]
+                low = width - bin(after_disabled).count("1")
+                exp_fs.append((fs_high & ~0xFF) | low)
+            else:
+                exp_fs.append(None)
+            continue
         # observed model (PR #653): low byte counts live TPCs
         exp_fs.append((f & ~0xFF) | (((f & 0xFF)
                                       + bin(per_gpc[g]).count("1")) & 0xFF))
@@ -10332,15 +10804,54 @@ def pascal_unlock_plan(die, stock):
         rel_nv = 0
         nv_after = opt_nv
         nv_status = stat_nv
-    return {"released_per_gpc": per_gpc, "released_tpcs": released,
-            "expected_opt_tpc_disable": 0, "expected_status": exp_status,
+    plan = {"released_per_gpc": per_gpc, "released_tpcs": released,
+            "expected_opt_tpc_disable": mask & ~release_mask,
+            "expected_status": exp_status,
             "expected_gpc_fs": exp_fs,
             "nvenc_release": rel_nv,
             "expected_opt_nvenc_disable": nv_after,
             "expected_status_nvenc": nv_status}
+    if surface is not None:
+        exp_status_pes = []
+        for g in range(len(widths)):
+            rel = ((released_pes >> (pes_w * g)) & pes_mask) if pes_w else 0
+            exp_status_pes.append(status_pes[g] & ~rel & pes_mask)
+        plan.update({
+            "gpc_release_mask": released_gpcs,
+            "pes_release_mask": released_pes,
+            "surface_payload": bool(released_gpcs != 0
+                                    or die.get("surface_payload_always")),
+            "expected_opt_gpc_disable":
+                surface["opt_gpc_disable"] & ~released_gpcs,
+            "expected_opt_gpc_disable_cp":
+                surface["opt_gpc_disable_cp"] & ~released_gpcs,
+            "expected_opt_tpc_disable_cp":
+                surface["opt_tpc_disable_cp"] & ~release_mask,
+            "expected_opt_pes_disable":
+                surface["opt_pes_disable"] & ~released_pes,
+            "expected_opt_pes_disable_cp":
+                surface["opt_pes_disable_cp"] & ~released_pes,
+            "expected_status_gpc":
+                surface["status_opt_gpc"] & ~released_gpcs,
+            "expected_status_pes": exp_status_pes,
+        })
+    else:
+        plan.update({
+            "gpc_release_mask": None,
+            "pes_release_mask": None,
+            "surface_payload": False,
+            "expected_opt_gpc_disable": None,
+            "expected_opt_gpc_disable_cp": None,
+            "expected_opt_tpc_disable_cp": None,
+            "expected_opt_pes_disable": None,
+            "expected_opt_pes_disable_cp": None,
+            "expected_status_gpc": None,
+            "expected_status_pes": None,
+        })
+    return plan
 
 
-def pascal_unlock_payload_bytes(stock, opt_tpc_after=0):
+def pascal_unlock_payload_bytes(stock, opt_tpc_after=0, *, plan=None):
     """Assemble the zero-sense payload steps as raw BIP3 bytes.
 
     Sequence exactly as PR #653 run 2 (all inside the devinit script, before
@@ -10348,7 +10859,25 @@ def pascal_unlock_payload_bytes(stock, opt_tpc_after=0):
     5 ms -> FUSECTRL clear -> 5 ms -> EN_SW_OVERRIDE=1 -> OPT_TPC_DISABLE=0
     -> the eight shadows restored to stock. opt_tpc_after overrides the
     OPT_TPC_DISABLE write value (partial-release diagnostic runs).
+
+    For a surface release (`plan["surface_payload"]`) the six disable
+    shadows + _CP mirrors are emitted as three contiguous 0x58 pairs and the
+    last four shadows as one 0x58 sequence. GP104: 142 B without NVENC /
+    151 B with NVENC, whole-GPC releases only (partial diagnostics stay on
+    the legacy 123-byte payload). GP100: always the surface payload (even
+    TPC-only releases restore GPC/PES and clear the CP mirror), and the
+    read-only OPT_JTAGKEY_ACC_DIS (0x211f8) shadow write is omitted: 133 B
+    without NVENC / 142 B with NVENC. A surface stock requires an explicit
+    plan (fail closed rather than emitting a legacy payload that silently
+    omits the GPC/PES/CP writes).
     """
+    if plan is None and (stock.get("opt_gpc_disable")
+                         or stock.get("jtagkey_shadow_skipped")):
+        raise PascalUnlockError(
+            "whole-GPC/surface release requires an unlock plan (pass "
+            "plan=...) - refusing to build a legacy payload that omits "
+            "OPT_GPC/PES/CP/surface writes")
+    skip_jtagkey = bool(stock.get("jtagkey_shadow_skipped"))
     out = bytearray()
 
     def zm(reg, val):
@@ -10359,6 +10888,41 @@ def pascal_unlock_payload_bytes(stock, opt_tpc_after=0):
     def sleep_us(us):
         out.extend([0x74])
         out.extend(us.to_bytes(2, "little"))
+
+    def seq(base, values):
+        out.extend([0x58])
+        out.extend(base.to_bytes(4, "little"))
+        out.append(len(values))
+        for v in values:
+            out.extend(v.to_bytes(4, "little"))
+
+    if plan is not None and plan.get("surface_payload"):
+        zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0000)
+        zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0003)
+        sleep_us(5000)
+        zm(PASCAL_UNLOCK_FUSECTRL, 0x0000_0000)
+        sleep_us(5000)
+        zm(PASCAL_UNLOCK_EN_SW, 1)
+        # Contiguous pairs: 0x21350/0x21354, 0x2122c/0x21230, 0x21690/0x21694.
+        seq(PASCAL_UNLOCK_OPT_GPC_DISABLE,
+            [plan["expected_opt_gpc_disable"],
+             plan["expected_opt_tpc_disable"]])
+        seq(PASCAL_UNLOCK_OPT_GPC_DISABLE_CP,
+            [plan["expected_opt_gpc_disable_cp"],
+             plan["expected_opt_tpc_disable_cp"]])
+        seq(PASCAL_UNLOCK_OPT_PES_DISABLE,
+            [plan["expected_opt_pes_disable"],
+             plan["expected_opt_pes_disable_cp"]])
+        if plan.get("nvenc_release"):
+            zm(PASCAL_UNLOCK_OPT_NVENC_DISABLE,
+               plan["expected_opt_nvenc_disable"])
+        head = (PASCAL_UNLOCK_SHADOWS[1:4] if skip_jtagkey
+                else PASCAL_UNLOCK_SHADOWS[:4])
+        for a in head:
+            zm(a, stock["shadows"][a])
+        seq(PASCAL_UNLOCK_SHADOWS[4],
+            [stock["shadows"][a] for a in PASCAL_UNLOCK_SHADOWS[4:]])
+        return bytes(out)
 
     zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0000)
     zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0003)
@@ -10390,6 +10954,146 @@ def pascal_unlock_payload_bytes(stock, opt_tpc_after=0):
         for a in PASCAL_UNLOCK_SHADOWS:
             zm(a, stock["shadows"][a])
     return bytes(out)
+
+
+def pascal_unlock_two_pass_payload1(stock, plan):
+    """PR #674 two-pass pass 1: zero-sense + EN_SW + NVENC + shadows.
+
+    109 B on GP104/P4000 (100 B on GP100 omitting read-only 0x211f8);
+    fits the P4000 100+31 B padding budget (123 B after CALL/DONE seams).
+    No GPC/TPC/PES writes: pass 2 applies them after the preserving
+    XVE SW_RESET.
+    """
+    skip_jtagkey = bool(stock.get("jtagkey_shadow_skipped"))
+    nv = plan.get("expected_opt_nvenc_disable")
+    if nv is None:
+        raise PascalUnlockError("two-pass stage1 requires expected_opt_nvenc_disable")
+    out = bytearray()
+
+    def zm(reg, val):
+        out.extend([0x7A])
+        out.extend(reg.to_bytes(4, "little"))
+        out.extend(val.to_bytes(4, "little"))
+
+    def sleep_us(us):
+        out.extend([0x74])
+        out.extend(us.to_bytes(2, "little"))
+
+    zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0000)
+    zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0003)
+    sleep_us(5000)
+    zm(PASCAL_UNLOCK_FUSECTRL, 0x0000_0000)
+    sleep_us(5000)
+    zm(PASCAL_UNLOCK_EN_SW, 1)
+    zm(PASCAL_UNLOCK_OPT_NVENC_DISABLE, nv)
+    head = (PASCAL_UNLOCK_SHADOWS[1:4] if skip_jtagkey
+            else PASCAL_UNLOCK_SHADOWS[:4])
+    for a in head:
+        zm(a, stock["shadows"][a])
+    out.extend([0x58])
+    out.extend(PASCAL_UNLOCK_SHADOWS[4].to_bytes(4, "little"))
+    out.append(4)
+    for a in PASCAL_UNLOCK_SHADOWS[4:]:
+        out.extend(stock["shadows"][a].to_bytes(4, "little"))
+    return bytes(out)
+
+
+def pascal_unlock_two_pass_payload2(plan):
+    """PR #674 two-pass pass 2 (NO zero-sense): writes EN_SW=1 and final
+    GPC/TPC/PES/CP/NVENC targets; SW_RESET preserved the Row0/1 gate,
+    shadows and EN_SW from pass 1. At most 60 B."""
+    out = bytearray()
+
+    def zm(reg, val):
+        out.extend([0x7A])
+        out.extend(reg.to_bytes(4, "little"))
+        out.extend(val.to_bytes(4, "little"))
+
+    def seq(base, values):
+        out.extend([0x58])
+        out.extend(base.to_bytes(4, "little"))
+        out.append(len(values))
+        for v in values:
+            out.extend(v.to_bytes(4, "little"))
+
+    zm(PASCAL_UNLOCK_EN_SW, 1)
+    if plan.get("surface_payload"):
+        seq(PASCAL_UNLOCK_OPT_GPC_DISABLE,
+            [plan["expected_opt_gpc_disable"],
+             plan["expected_opt_tpc_disable"]])
+        seq(PASCAL_UNLOCK_OPT_GPC_DISABLE_CP,
+            [plan["expected_opt_gpc_disable_cp"],
+             plan["expected_opt_tpc_disable_cp"]])
+        seq(PASCAL_UNLOCK_OPT_PES_DISABLE,
+            [plan["expected_opt_pes_disable"],
+             plan["expected_opt_pes_disable_cp"]])
+        if plan.get("nvenc_release"):
+            zm(PASCAL_UNLOCK_OPT_NVENC_DISABLE,
+               plan["expected_opt_nvenc_disable"])
+    else:
+        zm(PASCAL_UNLOCK_OPT_TPC_DISABLE,
+            plan["expected_opt_tpc_disable"])
+        if plan.get("nvenc_release"):
+            zm(PASCAL_UNLOCK_OPT_NVENC_DISABLE,
+               plan["expected_opt_nvenc_disable"])
+    return bytes(out)
+
+
+def pascal_load_payload_file(path):
+    """Load a raw BIP3 instruction stream (falcgen bip3-gen --out output).
+
+    Only write/RMW/delay instructions are accepted; the stream must not end
+    with DONE (the ROM patcher adds its own CALL/DONE seams). Upper bound
+    65535 bytes matches the 16-bit BIP3 CALL/JUMP target range.
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise PascalUnlockError(
+            f"--payload-file {path}: cannot read: {e}") from e
+    if not data:
+        raise PascalUnlockError(f"--payload-file {path}: file is empty")
+    if len(data) > 0xFFFF:
+        raise PascalUnlockError(
+            f"--payload-file {path}: {len(data)} B exceeds the 65535-byte "
+            "BIP3 CALL/JUMP target range")
+    off = 0
+    while off < len(data):
+        try:
+            step, nxt = bip3_decode_step(data, off, 1)
+        except PascalUnlockError as e:
+            raise PascalUnlockError(
+                f"--payload-file {path}: decode error at {off:#x}: {e}") from e
+        if step["kind"] not in ("write", "rmw", "delay"):
+            raise PascalUnlockError(
+                f"--payload-file {path}: instruction {step['name']} at "
+                f"{off:#x} is not a write/RMW/delay (expected raw "
+                "`falcgen bip3-gen --out` output without trailing DONE/"
+                "control ops)")
+        if nxt <= off:
+            raise PascalUnlockError(
+                f"--payload-file {path}: decoder made no progress at {off:#x}")
+        off = nxt
+    if off != len(data):
+        raise PascalUnlockError(
+            f"--payload-file {path}: instruction stream overruns file "
+            f"(end {off:#x}, {len(data)} B)")
+    return data
+
+
+def pascal_payload_expect_en_sw(payload):
+    """Expected EN_SW_OVERRIDE after a payload runs (0 or 1)."""
+    want = 0
+    off = 0
+    while off < len(payload):
+        step, nxt = bip3_decode_step(payload, off, 1)
+        if (step["kind"] == "write"
+                and step.get("reg") == PASCAL_UNLOCK_EN_SW
+                and step.get("data") == 1):
+            want = 1
+        off = nxt
+    return want
 
 
 def pascal_find_free_runs(rom, walk, lo, hi, min_len=8):
@@ -10428,7 +11132,7 @@ def pascal_find_free_runs(rom, walk, lo, hi, min_len=8):
 
 
 def pascal_patch_image(rom, stock, *, entry=None, ram_group_count=1,
-                       chunk_join=True):
+                       chunk_join=True, plan=None, payload=None):
     """Build the patched VBIOS image (PR #653 run-2 shape).
 
     - decode + validate the stock script from the BIT 'I' entry
@@ -10441,8 +11145,11 @@ def pascal_patch_image(rom, stock, *, entry=None, ram_group_count=1,
     - re-decode and re-validate the finished image (FUSECTRL whitelist,
       fuse-block allowlist) before returning it
 
-    Returns (patched_rom, report_dict). Raises PascalUnlockError with zero
-    side effects on any gate.
+    `plan` (from pascal_unlock_plan) is required for GP104 whole-GPC release
+    payloads; without it such a stock fails closed rather than emitting a
+    legacy payload that omits the GPC/PES/CP writes. Returns
+    (patched_rom, report_dict). Raises PascalUnlockError with zero side
+    effects on any gate.
     """
     rom = bytearray(rom)
     structs = pascal_devinit_structures(rom)
@@ -10512,7 +11219,17 @@ def pascal_patch_image(rom, stock, *, entry=None, ram_group_count=1,
         raise PascalUnlockError(
             "entry stub has no reachable CALL to redirect (unexpected geometry)")
 
-    payload = pascal_unlock_payload_bytes(stock)
+    if payload is None:
+        opt_after = (plan.get("expected_opt_tpc_disable", 0)
+                     if plan is not None else 0)
+        payload = pascal_unlock_payload_bytes(stock, opt_after, plan=plan)
+    if not payload:
+        raise PascalUnlockError("payload is empty")
+    if len(payload) > 0xFFFF:
+        raise PascalUnlockError(
+            f"payload is {len(payload)} B, exceeding the 65535-byte BIP3 "
+            "CALL/JUMP target range")
+    expect_en_sw = pascal_payload_expect_en_sw(payload)
     max_off = max(e for _, e in walk["spans"])
     hi = min(len(rom), max_off + 0x200)
     runs = pascal_find_free_runs(bytes(rom), walk, entry, hi, min_len=8)
@@ -10548,9 +11265,12 @@ def pascal_patch_image(rom, stock, *, entry=None, ram_group_count=1,
         placed.append((start, payload[pos:take_end]))
         pos = take_end
     if pos < len(payload):
+        caps = ", ".join(f"{s:#x}..{e:#x} ({e - s} B)" for s, e in runs)
         raise PascalUnlockError(
             f"not enough free padding for the {len(payload)}-byte payload "
-            f"(placed {pos}; extend chunk search or free areas)")
+            f"(placed {pos}; provably free 0x71 runs: {caps or 'none'}) - "
+            "refusing rather than omitting writes; wrong ROM/geometry or a "
+            "payload that needs more free areas")
 
     # Write chunks. Connectors are CALL (0x5B) + DONE (0x71): the real PMU
     # DEVINIT VM was observed to hang on a JUMP (0x5C) seam. The last chunk
@@ -10588,6 +11308,7 @@ def pascal_patch_image(rom, stock, *, entry=None, ram_group_count=1,
     return bytes(rom), {
         "entry": entry, "entry_call": entry_call,
         "orig_entry_target": orig_entry_target,
+        "expect_en_sw": expect_en_sw,
         "payload_len": len(payload), "chunks": placed,
         "patch_spans": patch_spans,
         "checksums_repaired": repaired,
@@ -11386,11 +12107,321 @@ def _pascal_prom_rom(bar):
     return rom
 
 
+VBIOS_NVAPI_LINUX_LIMITATION = (
+    "NvAPI_GPU_GetVbiosImage (0xFC13EE11) is NOT_IMPLEMENTED in the Linux "
+    "NVIDIA driver (GSP-RM/libnvidia-api has no implementation behind the "
+    "query); the Windows direct-NVAPI extraction lane is unavailable on Linux"
+)
+
+
+def _vbios_read_sysfs_rom(devpath):
+    """nvoc-cli Linux get-vbios lane: pci-sysfs option-ROM dump.
+
+    Mirrors `echo 1 > /sys/bus/pci/devices/<bdf>/rom` -> read -> `echo 0`
+    (root), then validates the raw 55 AA/PCIR image. Raises
+    PascalUnlockError with the concrete failure reason.
+    """
+    rom_path = os.path.join(devpath, "rom")
+    if not os.path.exists(rom_path):
+        raise PascalUnlockError(
+            f"{rom_path} missing (no option-ROM sysfs attribute; no ROM BAR "
+            "exposed / platform or firmware restricted)")
+    try:
+        with open(rom_path, "w", encoding="ascii") as f:
+            f.write("1")
+    except OSError as e:
+        raise PascalUnlockError(
+            f"cannot enable {rom_path}: {e} (root?)") from e
+    try:
+        with open(rom_path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise PascalUnlockError(f"cannot read {rom_path}: {e}") from e
+    finally:
+        try:
+            with open(rom_path, "w", encoding="ascii") as f:
+                f.write("0")
+        except OSError:
+            pass
+    if not data:
+        raise PascalUnlockError(
+            f"{rom_path} read back empty (GPU in D3cold or ROM held by another reader)")
+    if data[0:2] != b"\x55\xaa" or prom_pcir_info(data, 0) is None:
+        raise PascalUnlockError(
+            f"{rom_path} returned {len(data)} B but not a 55 AA/PCIR VBIOS image")
+    return data
+
+
+def _vbios_read_bar0_prom(devpath):
+    """Fallback: read 256 KiB NV_PROM at BAR0+0x300000 via sysfs resource0."""
+    bar = None
+    try:
+        bar = Bar0(devpath, force_diag=False)
+        return _pascal_prom_rom(bar)
+    except PascalUnlockError:
+        raise
+    except Exception as e:  # noqa: BLE001 - report the concrete BAR0 failure
+        raise PascalUnlockError(
+            f"BAR0 NV_PROM {PROM_BASE:#x} read failed: {e}") from e
+    finally:
+        if bar is not None:
+            try:
+                bar.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _vbios_dump_live_best_effort(devpath):
+    """Best-effort live VBIOS extraction (read-only).
+
+    Order mirrors nvoc-cli on Linux (pci-sysfs rom), then falls back to the
+    existing BAR0 NV_PROM aperture read. If neither yields a raw 55 AA/PCIR
+    image, surfaces both errors plus the Linux NVAPI limitation.
+    """
+    attempts = []
+    try:
+        return _vbios_read_sysfs_rom(devpath), "pci-sysfs rom"
+    except PascalUnlockError as e:
+        attempts.append(f"pci-sysfs rom: {e}")
+    try:
+        return _vbios_read_bar0_prom(devpath), f"BAR0 NV_PROM @{PROM_BASE:#x}"
+    except PascalUnlockError as e:
+        attempts.append(f"BAR0 NV_PROM: {e}")
+    raise PascalUnlockError(
+        "no raw VBIOS image could be extracted (" + "; ".join(attempts)
+        + f") - limitation: {VBIOS_NVAPI_LINUX_LIMITATION}")
+
+
+def _run_dump_vbios(devs, out_path):
+    """Standalone read-only live VBIOS dump (--dump-vbios PATH)."""
+    if len(devs) != 1:
+        print(f"REFUSED: --dump-vbios needs exactly one GPU selected (found "
+              f"{len(devs)}); pass --bdf or --select", file=sys.stderr)
+        return 2
+    bdf, devpath = devs[0]
+    print(f"{bdf}: best-effort live VBIOS extraction (read-only, no writes)")
+    try:
+        data, source = _vbios_dump_live_best_effort(devpath)
+    except PascalUnlockError as e:
+        print(f"VBIOS DUMP FAILED: {e}", file=sys.stderr)
+        return 1
+    sha = hashlib.sha256(data).hexdigest()
+    try:
+        with open(out_path, "wb") as f:
+            f.write(data)
+    except OSError as e:
+        print(f"VBIOS DUMP FAILED: cannot write {out_path}: {e}", file=sys.stderr)
+        return 1
+    print(f"  source: {source}; {len(data)} B; 55 AA/PCIR OK; sha256={sha}")
+    print(f"  wrote: {out_path} (local artifact containing NVIDIA VBIOS bytes "
+          "- do not commit)")
+    return 0
+
+
 def _pascal_fmt(v):
     return "?" if v is None else f"{v:#010x}"
 
 
-def _pascal_readback_verify(bar, die, plan, stock):
+def _pascal_pci_cfg_rd32(devpath, off):
+    with open(os.path.join(devpath, "config"), "rb") as f:
+        f.seek(off)
+        raw = f.read(4)
+    if len(raw) != 4:
+        raise PascalUnlockError(
+            f"short PCI config read at {off:#x}: {len(raw)} B (extended config unavailable?)")
+    return int.from_bytes(raw, "little")
+
+
+def _pascal_pci_cfg_wr32(devpath, off, val):
+    with open(os.path.join(devpath, "config"), "r+b") as f:
+        f.seek(off)
+        f.write(val.to_bytes(4, "little"))
+        f.flush()
+
+
+PASCAL_XVE_SW_RESET_CFG = 0x718
+PASCAL_XVE_SW_RESET_DEFINED_MASK = 0x0FFFFFF7
+PASCAL_XP_PL_CYA_1 = 0x8C300
+PASCAL_BLOCK_HOST2XP_HOLD_LTSSM = 1 << 4
+PASCAL_PMC_ENGINE_RESET_MASK = 0x402CD1D0
+
+
+def _pascal_readback_verify_stage1(bar, die, plan, stock):
+    """PR #674 two-pass stage1 readback (before XVE SW_RESET): phase 1 ran
+    zero-sense + EN_SW + NVENC + shadows, but has not touched OPT_TPC/GPC/PES.
+    Verifies the preserved surface is still at stock values."""
+    ok = True
+    checks = []
+
+    def check(name, got, want):
+        nonlocal ok
+        good = got == want
+        ok = ok and good
+        checks.append((name, got, want, good))
+
+    check("EN_SW_OVERRIDE", bar.rd(PASCAL_UNLOCK_EN_SW), 1)
+    check("OPT_TPC_DISABLE", bar.rd(PASCAL_UNLOCK_OPT_TPC_DISABLE),
+          stock["opt_tpc_disable"])
+    want_nv = plan.get("expected_opt_nvenc_disable")
+    if want_nv is not None:
+        check("OPT_NVENC_DISABLE", bar.rd(PASCAL_UNLOCK_OPT_NVENC_DISABLE), want_nv)
+    want_nv_st = plan.get("expected_status_nvenc")
+    if want_nv_st is not None:
+        check("STATUS_OPT_NVENC", bar.rd(PASCAL_UNLOCK_STATUS_OPT_NVENC), want_nv_st)
+    if stock.get("opt_gpc_disable") is not None:
+        for key, addr, label in (
+                ("opt_gpc_disable", PASCAL_UNLOCK_OPT_GPC_DISABLE, "OPT_GPC_DISABLE"),
+                ("opt_gpc_disable_cp", PASCAL_UNLOCK_OPT_GPC_DISABLE_CP,
+                 "OPT_GPC_DISABLE_CP"),
+                ("opt_tpc_disable_cp", PASCAL_UNLOCK_OPT_TPC_DISABLE_CP,
+                 "OPT_TPC_DISABLE_CP"),
+                ("opt_pes_disable", PASCAL_UNLOCK_OPT_PES_DISABLE,
+                 "OPT_PES_DISABLE"),
+                ("opt_pes_disable_cp", PASCAL_UNLOCK_OPT_PES_DISABLE_CP,
+                 "OPT_PES_DISABLE_CP"),
+                ("status_opt_gpc", PASCAL_UNLOCK_STATUS_OPT_GPC, "STATUS_OPT_GPC")):
+            check(label, bar.rd(addr), stock[key])
+        for g in range(len(die["widths"])):
+            check(f"STATUS_OPT_PES_GPC{g}",
+                  bar.rd(PASCAL_UNLOCK_STATUS_OPT_PES + 4 * g),
+                  stock["status_opt_pes"][g])
+    for g in range(len(die["widths"])):
+        check(f"STATUS_OPT_TPC_GPC{g}",
+              bar.rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g),
+              stock["status_opt_tpc"][g])
+    ctrl = bar.rd(PASCAL_UNLOCK_FUSECTRL)
+    good = _reg_readable(ctrl) and (ctrl & 0x3) == 0
+    ok = ok and good
+    checks.append(("FUSECTRL cmd-idle", ctrl, True, good))
+    scratch = bar.rd(PASCAL_UNLOCK_PTOP_SCRATCH1)
+    good = _reg_readable(scratch) and bool(scratch & 2)
+    ok = ok and good
+    checks.append(("PTOP_SCRATCH1.DEVINIT_COMPLETED", scratch, True, good))
+    for a in PASCAL_UNLOCK_SHADOWS:
+        want = stock["shadows"][a]
+        if want is None:
+            if (a == PASCAL_UNLOCK_SHADOWS[0]
+                    and stock.get("jtagkey_shadow_skipped")
+                    and stock.get("jtagkey_shadow_raw") == 0xBADF_5040):
+                continue
+            check(f"shadow {a:#x}", bar.rd(a), want)
+            continue
+        check(f"shadow {a:#x}", bar.rd(a), want)
+    for name, got, want, good in checks:
+        mark = green("OK") if good else red("MISMATCH")
+        gs = _pascal_fmt(got) if isinstance(got, int) else repr(got)
+        print(f"  readback stage1 {name:<32} = {gs}  want {want!r}  {mark}")
+    return ok
+
+
+def _pascal_xve_sw_reset_preserve(bar, devpath, boot0, die, plan, stock):
+    """PR #674 between-pass Host XVE SW_RESET (Pascal has no FLR).
+
+    Mirrors upstream bifDoFullChipReset_GP10X: clear valid engine bits in
+    PMC_ENABLE, set XP_PL_CYA_1.BLOCK_HOST2XP_HOLD_LTSSM, pulse PCI config
+    0x718 bit0 (NV_XVE_SW_RESET) for 4 ms, release it masked to defined
+    fields, clear the hold bit, then verify cold DEVINIT scratch while
+    EN_SW_OVERRIDE/OPT/shadows persisted. NEVER writes cfg 0x700 bit0
+    (XVE GPU_RESET hangs the host). Raises PascalUnlockError on refusal.
+    """
+    cfg700 = _pascal_pci_cfg_rd32(devpath, 0x700)
+    if cfg700 & 1:
+        raise PascalUnlockError(
+            f"PCI config 0x700 has GPU_RESET bit0 set ({cfg700:#010x}) - "
+            "never touching XVE GPU_RESET")
+    old_pmc = bar.rd(PASCAL_UNLOCK_PMC_ENABLE)
+    if not _reg_readable(old_pmc):
+        raise PascalUnlockError(
+            f"PMC_ENABLE unreadable before SW_RESET ({old_pmc:#010x})")
+    new_pmc = old_pmc & ~PASCAL_PMC_ENGINE_RESET_MASK
+    bar.wr(PASCAL_UNLOCK_PMC_ENABLE, new_pmc)
+    bar.rd(PASCAL_UNLOCK_PMC_ENABLE)
+    bar.rd(PASCAL_UNLOCK_PMC_ENABLE)
+    print(f"  sw-reset: PMC_ENABLE {old_pmc:#010x} -> {new_pmc:#010x} "
+          "(valid engines cleared)")
+    cya = bar.rd(PASCAL_XP_PL_CYA_1)
+    if not _reg_readable(cya):
+        raise PascalUnlockError(f"XP_PL_CYA_1 unreadable ({cya:#010x})")
+    bar.wr(PASCAL_XP_PL_CYA_1, cya | PASCAL_BLOCK_HOST2XP_HOLD_LTSSM)
+    hold_ok = False
+    for _ in range(1000):
+        v = bar.rd(PASCAL_XP_PL_CYA_1)
+        if _reg_readable(v) and v & PASCAL_BLOCK_HOST2XP_HOLD_LTSSM:
+            hold_ok = True
+            break
+        time.sleep(0.0001)
+    if not hold_ok:
+        raise PascalUnlockError(
+            "XP_PL_CYA_1.BLOCK_HOST2XP_HOLD_LTSSM did not set "
+            f"({bar.rd(PASCAL_XP_PL_CYA_1):#010x})")
+    sw = _pascal_pci_cfg_rd32(devpath, PASCAL_XVE_SW_RESET_CFG)
+    if sw & 1:
+        raise PascalUnlockError(
+            f"NV_XVE_SW_RESET already has RESET=1 ({sw:#010x}) before sequence")
+    _pascal_pci_cfg_wr32(devpath, PASCAL_XVE_SW_RESET_CFG, sw | 1)
+    time.sleep(0.004)
+    sw_after = _pascal_pci_cfg_rd32(devpath, PASCAL_XVE_SW_RESET_CFG)
+    release = sw_after & PASCAL_XVE_SW_RESET_DEFINED_MASK & ~1
+    _pascal_pci_cfg_wr32(devpath, PASCAL_XVE_SW_RESET_CFG, release)
+    time.sleep(0.004)
+    sw_rb = _pascal_pci_cfg_rd32(devpath, PASCAL_XVE_SW_RESET_CFG)
+    if sw_rb & 1:
+        raise PascalUnlockError(
+            f"NV_XVE_SW_RESET bit0 did not clear after release ({sw_rb:#010x})")
+    cya2 = bar.rd(PASCAL_XP_PL_CYA_1)
+    bar.wr(PASCAL_XP_PL_CYA_1, cya2 & ~PASCAL_BLOCK_HOST2XP_HOLD_LTSSM)
+    cya_rb = bar.rd(PASCAL_XP_PL_CYA_1)
+    if not _reg_readable(cya_rb) or cya_rb & PASCAL_BLOCK_HOST2XP_HOLD_LTSSM:
+        raise PascalUnlockError(
+            "XP_PL_CYA_1.BLOCK_HOST2XP_HOLD_LTSSM did not clear "
+            f"({cya_rb:#010x})")
+    time.sleep(0.05)
+    b0 = bar.rd(0)
+    if b0 != boot0:
+        raise PascalUnlockError(
+            f"PMC_BOOT_0 {b0:#010x} != {boot0:#010x} after XVE SW_RESET")
+    bad = []
+    scratch = bar.rd(PASCAL_UNLOCK_PTOP_SCRATCH1)
+    if not _reg_readable(scratch) or scratch & 2:
+        bad.append(f"PTOP_SCRATCH1.DEVINIT_COMPLETED not cleared: {scratch:#010x}")
+    en_sw = bar.rd(PASCAL_UNLOCK_EN_SW)
+    if en_sw != 1:
+        bad.append(f"EN_SW_OVERRIDE after SW_RESET: got {en_sw:#x} want 1")
+    want_nv = plan.get("expected_opt_nvenc_disable")
+    if want_nv is not None:
+        got = bar.rd(PASCAL_UNLOCK_OPT_NVENC_DISABLE)
+        if got != want_nv:
+            bad.append(f"OPT_NVENC_DISABLE after SW_RESET: got {got:#x} want {want_nv:#x}")
+    tpc = bar.rd(PASCAL_UNLOCK_OPT_TPC_DISABLE)
+    if tpc != stock["opt_tpc_disable"]:
+        bad.append(f"OPT_TPC_DISABLE after SW_RESET: got {tpc:#x} "
+                   f"want stock {stock['opt_tpc_disable']:#x}")
+    if stock.get("opt_gpc_disable") is not None:
+        for key, addr, label in (
+                ("opt_gpc_disable", PASCAL_UNLOCK_OPT_GPC_DISABLE, "OPT_GPC_DISABLE"),
+                ("opt_pes_disable", PASCAL_UNLOCK_OPT_PES_DISABLE, "OPT_PES_DISABLE")):
+            got = bar.rd(addr)
+            if got != stock[key]:
+                bad.append(f"{label} after SW_RESET: got {got:#x} "
+                           f"want {stock[key]:#x}")
+    for a in PASCAL_UNLOCK_SHADOWS:
+        want = stock["shadows"][a]
+        if want is None:
+            if (a == PASCAL_UNLOCK_SHADOWS[0]
+                    and stock.get("jtagkey_shadow_skipped")
+                    and stock.get("jtagkey_shadow_raw") == 0xBADF_5040):
+                continue
+            continue
+        got = bar.rd(a)
+        if got != want:
+            bad.append(f"shadow {a:#x} after SW_RESET: got {got:#x} want {want:#x}")
+    if bad:
+        raise PascalUnlockError("; ".join(bad))
+    print(f"  sw-reset: NV_XVE_SW_RESET released, PTOP_SCRATCH1={scratch:#x}, "
+          "EN_SW/OPT_NVENC/shadows persisted (cold scratch for pass 2)")
+
+
+def _pascal_readback_verify(bar, die, plan, stock, expect_en_sw=1):
     """读回即判据：EN_SW / OPT_TPC / STATUS / GPC_FS / 八影子 / FUSECTRL /
     PTOP_SCRATCH1；任何 poison 读数都算 MISMATCH。"""
     ok = True
@@ -11407,7 +12438,7 @@ def _pascal_readback_verify(bar, die, plan, stock):
         ok = ok and good
         checks.append((name, got, True, good))
 
-    check("EN_SW_OVERRIDE", bar.rd(PASCAL_UNLOCK_EN_SW), 1)
+    check("EN_SW_OVERRIDE", bar.rd(PASCAL_UNLOCK_EN_SW), expect_en_sw)
     check("OPT_TPC_DISABLE", bar.rd(PASCAL_UNLOCK_OPT_TPC_DISABLE),
           plan["expected_opt_tpc_disable"])
     want_nv = plan.get("expected_opt_nvenc_disable")
@@ -11416,6 +12447,27 @@ def _pascal_readback_verify(bar, die, plan, stock):
     want_nv_st = plan.get("expected_status_nvenc")
     if want_nv_st is not None:
         check("STATUS_OPT_NVENC", bar.rd(PASCAL_UNLOCK_STATUS_OPT_NVENC), want_nv_st)
+    for key, addr, label in (
+            ("expected_opt_gpc_disable", PASCAL_UNLOCK_OPT_GPC_DISABLE,
+             "OPT_GPC_DISABLE"),
+            ("expected_opt_gpc_disable_cp", PASCAL_UNLOCK_OPT_GPC_DISABLE_CP,
+             "OPT_GPC_DISABLE_CP"),
+            ("expected_opt_tpc_disable_cp", PASCAL_UNLOCK_OPT_TPC_DISABLE_CP,
+             "OPT_TPC_DISABLE_CP"),
+            ("expected_opt_pes_disable", PASCAL_UNLOCK_OPT_PES_DISABLE,
+             "OPT_PES_DISABLE"),
+            ("expected_opt_pes_disable_cp", PASCAL_UNLOCK_OPT_PES_DISABLE_CP,
+             "OPT_PES_DISABLE_CP"),
+            ("expected_status_gpc", PASCAL_UNLOCK_STATUS_OPT_GPC,
+             "STATUS_OPT_GPC")):
+        want = plan.get(key)
+        if want is not None:
+            check(label, bar.rd(addr), want)
+    want_pes = plan.get("expected_status_pes")
+    if want_pes is not None:
+        for g in range(len(die["widths"])):
+            check(f"STATUS_OPT_PES_GPC{g}",
+                  bar.rd(PASCAL_UNLOCK_STATUS_OPT_PES + 4 * g), want_pes[g])
     # GPC_FS lives in the PGRAPH aperture and reads BADF poison while
     # PMC_ENABLE.PGRAPH (bit 12) is gated off. DEVINIT leaves PGRAPH off
     # (PMC_ENABLE=0x40002121 on success), so verify GPC_FS later after the
@@ -11430,11 +12482,24 @@ def _pascal_readback_verify(bar, die, plan, stock):
               bar.rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g), want)
         if pgraph_up:
             want_fs = plan["expected_gpc_fs"][g]
-            check(f"GPC{g}_FS",
-                  bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608), want_fs)
+            if want_fs is not None:
+                check(f"GPC{g}_FS",
+                      bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608),
+                      want_fs)
     for a in PASCAL_UNLOCK_SHADOWS:
+        want = stock["shadows"][a]
+        if want is None:
+            if (a == PASCAL_UNLOCK_SHADOWS[0]
+                    and stock.get("jtagkey_shadow_skipped")
+                    and stock.get("jtagkey_shadow_raw") == 0xBADF_5040):
+                print(f"  readback shadow {a:#x}                        = "
+                      f"{_pascal_fmt(bar.rd(a))}  SKIPPED (GP100 R--4R "
+                      "read-only; L0 PRIV_VIOLATION, cannot verify)")
+                continue
+            check(f"shadow {a:#x}", bar.rd(a), want)
+            continue
         got = bar.rd(a)
-        check(f"shadow {a:#x}", got, stock["shadows"][a])
+        check(f"shadow {a:#x}", got, want)
     ctrl = bar.rd(PASCAL_UNLOCK_FUSECTRL)
     check_ok("FUSECTRL cmd-idle", ctrl,
              _reg_readable(ctrl) and (ctrl & 0x3) == 0)
@@ -11502,13 +12567,40 @@ def _pascal_open_nvidia_devices(bdf=None):
     return True
 
 
-def _pascal_verify_sm(devpath, bdf, die, plan, stock):
+def pascal_sm_accounting(die, status):
+    """Count active TPC / SM / CUDA cores for a per-GPC STATUS_OPT_TPC list.
+
+    GP100/P100: 2 SM per TPC, 64 CUDA cores per SM (full die 30 TPC /
+    60 SM / 3840 cores). GeForce GP10x: 1 SM per TPC, 128 cores per SM.
+    `status` uses the STATUS_OPT_TPC_GPC bit semantics (1 = disabled/absent).
+    """
+    widths = die["widths"]
+    if len(status) < len(widths):
+        raise PascalUnlockError("STATUS_OPT_TPC snapshot shorter than die geometry")
+    tpcs = 0
+    for g, w in enumerate(widths):
+        s = status[g]
+        if s is None or not _reg_readable(s):
+            raise PascalUnlockError(
+                f"STATUS_OPT_TPC_GPC{g} unreadable - cannot count active TPCs")
+        mask = (1 << w) - 1
+        tpcs += bin((s & mask) ^ mask).count("1")
+    sm_per_tpc = die.get("sm_per_tpc", 1)
+    cores_per_sm = die.get("cores_per_sm", 64 if sm_per_tpc == 2 else 128)
+    sms = tpcs * sm_per_tpc
+    return {"active_tpcs": tpcs, "active_sms": sms,
+            "sm_per_tpc": sm_per_tpc, "cores_per_sm": cores_per_sm,
+            "active_cores": sms * cores_per_sm}
+
+
+def _pascal_verify_sm(devpath, bdf, die, plan, stock, expect_en_sw=1):
     """Final post-driver verification for the Pascal unlock (read-only).
 
-    Checks the live register readback (EN_SW_OVERRIDE=1, OPT_TPC_DISABLE=0,
+    Checks the live register readback (EN_SW_OVERRIDE target, OPT_TPC_DISABLE=0,
     per-GPC STATUS_OPT_TPC active count == plan, PTOP_SCRATCH1 bit1 set) and
-    CUDA/NVML SM/cores against the expected active TPC count. Returns True
-    only when every check passes.
+    CUDA/NVML SM/cores against the expected active TPC count using the die's
+    SM/TPC ratio and CUDA cores/SM (GP100: 2 SM/TPC, 64 cores/SM; GeForce:
+    1 SM/TPC, 128 cores/SM). Returns True only when every check passes.
     """
     ok = True
     try:
@@ -11523,8 +12615,8 @@ def _pascal_verify_sm(devpath, bdf, die, plan, stock):
             print(f"  verify-sm FAILED: PMC_BOOT_0 {boot0:#010x} is not {die['name']}",
                   file=sys.stderr)
             ok = False
-        live_active = 0
-        expected_active = 0
+        live_tpcs = 0
+        expected_tpcs = 0
         gpc_fs_unreadable = 0
         for g, w in enumerate(die["widths"]):
             mask = (1 << w) - 1
@@ -11534,12 +12626,12 @@ def _pascal_verify_sm(devpath, bdf, die, plan, stock):
                       file=sys.stderr)
                 ok = False
                 continue
-            live_active += bin((st & mask) ^ mask).count("1")
-            expected_active += bin((plan["expected_status"][g] & mask) ^ mask).count("1")
+            live_tpcs += bin((st & mask) ^ mask).count("1")
+            expected_tpcs += bin((plan["expected_status"][g] & mask) ^ mask).count("1")
             gf = bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608)
             if _reg_readable(gf):
                 want_fs = plan["expected_gpc_fs"][g]
-                if gf != want_fs:
+                if want_fs is not None and gf != want_fs:
                     print(f"  verify-sm FAILED: GPC{g}_FS={gf:#010x} "
                           f"want {want_fs:#010x}", file=sys.stderr)
                     ok = False
@@ -11551,9 +12643,10 @@ def _pascal_verify_sm(devpath, bdf, die, plan, stock):
         en_sw = bar.rd(PASCAL_UNLOCK_EN_SW)
         otd = bar.rd(PASCAL_UNLOCK_OPT_TPC_DISABLE)
         want_otd = plan.get("expected_opt_tpc_disable", 0)
-        if en_sw != 1 or otd != want_otd:
+        if en_sw != expect_en_sw or otd != want_otd:
             print(f"  verify-sm FAILED: EN_SW_OVERRIDE={en_sw:#010x} "
-                  f"OPT_TPC_DISABLE={otd:#010x} (want 1 / {want_otd:#x})",
+                  f"OPT_TPC_DISABLE={otd:#010x} "
+                  f"(want {expect_en_sw} / {want_otd:#x})",
                   file=sys.stderr)
             ok = False
         want_nv = plan.get("expected_opt_nvenc_disable")
@@ -11570,6 +12663,35 @@ def _pascal_verify_sm(devpath, bdf, die, plan, stock):
                 print(f"  verify-sm FAILED: STATUS_OPT_NVENC={nvst:#010x} "
                       f"want {want_nv_st:#x}", file=sys.stderr)
                 ok = False
+        for key, addr, label in (
+                ("expected_opt_gpc_disable", PASCAL_UNLOCK_OPT_GPC_DISABLE,
+                 "OPT_GPC_DISABLE"),
+                ("expected_opt_gpc_disable_cp", PASCAL_UNLOCK_OPT_GPC_DISABLE_CP,
+                 "OPT_GPC_DISABLE_CP"),
+                ("expected_opt_tpc_disable_cp", PASCAL_UNLOCK_OPT_TPC_DISABLE_CP,
+                 "OPT_TPC_DISABLE_CP"),
+                ("expected_opt_pes_disable", PASCAL_UNLOCK_OPT_PES_DISABLE,
+                 "OPT_PES_DISABLE"),
+                ("expected_opt_pes_disable_cp", PASCAL_UNLOCK_OPT_PES_DISABLE_CP,
+                 "OPT_PES_DISABLE_CP"),
+                ("expected_status_gpc", PASCAL_UNLOCK_STATUS_OPT_GPC,
+                 "STATUS_OPT_GPC")):
+            want = plan.get(key)
+            if want is not None:
+                got = bar.rd(addr)
+                if got != want:
+                    print(f"  verify-sm FAILED: {label}={got:#010x} "
+                          f"want {want:#x}", file=sys.stderr)
+                    ok = False
+        want_pes = plan.get("expected_status_pes")
+        if want_pes is not None:
+            for g in range(len(die["widths"])):
+                got = bar.rd(PASCAL_UNLOCK_STATUS_OPT_PES + 4 * g)
+                if got != want_pes[g]:
+                    print(f"  verify-sm FAILED: STATUS_OPT_PES_GPC{g}="
+                          f"{got:#010x} want {want_pes[g]:#x}",
+                          file=sys.stderr)
+                    ok = False
         scratch = bar.rd(PASCAL_UNLOCK_PTOP_SCRATCH1)
         if not _reg_readable(scratch) or not (scratch & 2):
             print(f"  verify-sm FAILED: PTOP_SCRATCH1={scratch:#010x} "
@@ -11580,12 +12702,17 @@ def _pascal_verify_sm(devpath, bdf, die, plan, stock):
             bar.close()
         except Exception:  # noqa: BLE001
             pass
-    print(f"  verify-sm: live TPC scan = {live_active} SM, plan expects "
-          f"{expected_active} SM")
+    sm_per_tpc = die.get("sm_per_tpc", 1)
+    cores_per_sm = die.get("cores_per_sm", 64 if sm_per_tpc == 2 else 128)
+    live_active = live_tpcs * sm_per_tpc
+    expected_active = expected_tpcs * sm_per_tpc
+    print(f"  verify-sm: live TPC scan = {live_tpcs} TPC / {live_active} SM, "
+          f"plan expects {expected_tpcs} TPC / {expected_active} SM "
+          f"({sm_per_tpc} SM/TPC, {cores_per_sm} cores/SM)")
     if live_active != expected_active:
         ok = False
     sm, cores = _ovr_probe_cuda_nvml(bdf)
-    cps = 128  # Pascal GP102/GP104/GP106: 128 CUDA cores/SM (the allowlisted dies)
+    cps = cores_per_sm
     print(f"  CUDA MULTIPROCESSOR_COUNT = {sm}   NVML cores = {cores}   "
           f"expected {expected_active} SM / {expected_active * cps} cores")
     if sm is None or sm != expected_active:
@@ -11636,6 +12763,14 @@ def _run_pascal_unlock(devs, args):
         print(f"REFUSED: --delivery 只接受 replay|vbios（得到 {delivery!r}）",
               file=sys.stderr)
         return 2
+    payload_file = getattr(args, "pascal_payload_file", None)
+    payload_bytes = None
+    if payload_file is not None:
+        try:
+            payload_bytes = pascal_load_payload_file(payload_file)
+        except PascalUnlockError as e:
+            print(f"REFUSED: {e}", file=sys.stderr)
+            return 2
 
     prev = _pascal_state_read()
     if prev:
@@ -11690,8 +12825,9 @@ def _run_pascal_unlock(devs, args):
             devid = None
         if devid not in PASCAL_UNLOCK_EVIDENCE_IDS:
             ids = ", ".join(f"10de:{d:04x}" for d in sorted(PASCAL_UNLOCK_EVIDENCE_IDS))
-            print(f"REFUSED: --pascal-unlock is pinned to the evidence-backed cards "
-                  f"{ids} (PR #653 GP106 1c02, PR #665 GP102 1b06, PR #630 GP104 1b81); "
+            print(f"REFUSED: --pascal-unlock is pinned to the allowlisted cards "
+                  f"{ids} (PR #653 GP106 1c02, PR #665 GP102 1b06, PR #630 GP104 1b81, "
+                  f"PR #674 P4000 1bb1, GP100/P100 topology pending physical zero-sense validation); "
                   f"this card is 10de:{devid_s or '?'} - other SKUs need a fresh "
                   "extraction + audit (changing a constant is not a validated port)",
                   file=sys.stderr)
@@ -11701,6 +12837,13 @@ def _run_pascal_unlock(devs, args):
                   f"0x{PASCAL_UNLOCK_EVIDENCE_IDS[devid]:03x} but PMC_BOOT_0 "
                   f"{boot0:#010x} reads die 0x{die['die_id']:03x} - identity mismatch",
                   file=sys.stderr)
+            return 2
+        release_selectors = getattr(args, "release_tpc_selectors", None) or []
+        try:
+            release_mask = resolve_pascal_release_mask(
+                die, getattr(args, "release_mask", None), release_selectors)
+        except PascalUnlockError as e:
+            print(f"REFUSED: {e}", file=sys.stderr)
             return 2
         print(f"{bdf}: {die['name']} (10de:{devid_s}) "
               f"volatile TPC unlock (zero-sense, PR #653/#665) - delivery={delivery}"
@@ -11712,15 +12855,71 @@ def _run_pascal_unlock(devs, args):
               f" OPT_NVENC_DEFECTIVE={_pascal_fmt(stock.get('opt_nvenc_defective'))}"
               f" STATUS_OPT_NVENC={_pascal_fmt(stock.get('status_opt_nvenc'))}"
               f" STATUS_OPT_TPC={[hex(s) for s in stock['status_opt_tpc'] if s is not None]}")
+        if stock.get("opt_gpc_disable") is not None:
+            print(f"  stock(gpc): OPT_GPC_DISABLE={stock['opt_gpc_disable']:#x}"
+                  f" OPT_GPC_DISABLE_CP={stock['opt_gpc_disable_cp']:#x}"
+                  f" OPT_TPC_DISABLE_CP={stock['opt_tpc_disable_cp']:#x}"
+                  f" OPT_PES_DISABLE={stock['opt_pes_disable']:#x}"
+                  f" OPT_PES_DISABLE_CP={stock['opt_pes_disable_cp']:#x}"
+                  f" OPT_GPC_DEFECTIVE={stock['opt_gpc_defective']:#x}"
+                  f" OPT_PES_DEFECTIVE={stock['opt_pes_defective']:#x}"
+                  f" STATUS_OPT_GPC={stock['status_opt_gpc']:#x}"
+                  f" STATUS_OPT_PES={stock['status_opt_pes']}")
+        if die.get("skip_readonly_jtagkey_shadow"):
+            if stock.get("jtagkey_shadow_poison"):
+                print("  note: GP100 OPT_JTAGKEY_ACC_DIS shadow 0x211f8 reads "
+                      "0xbadf5040 [PRIV_VIOLATION] at L0 (R--4R read-only fused "
+                      "bit, no shadow write). Payload omits this one shadow write "
+                      "and readback cannot verify it; the other seven shadows are "
+                      "restored/verified.")
+            else:
+                print("  note: GP100 OPT_JTAGKEY_ACC_DIS shadow 0x211f8 is R--4R "
+                      "read-only; payload omits its write and readback verifies "
+                      "it stays unchanged.")
+        if die["die_id"] == 0x130:
+            print("  WARNING: GP100/P100 unlock is experimental pending physical "
+                  "zero-sense validation (local evidence is read-only: "
+                  "docs/evidence/gp100-15fa-ph402-32g/); --force-multi-tpc is "
+                  "required because a full release touches >1 TPC.")
         print("  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof - "
               "满载逐 SM 校验是持卡人责任（GP104 G2 IMEM 反例）")
-        plan = pascal_unlock_plan(die, stock)
+        if release_selectors:
+            sel_txt = ", ".join(f"GPC{g}.TPC{t}"
+                                for g, t in release_selectors)
+            print(f"  plan: selected TPC(s) {sel_txt} -> release mask "
+                  f"{release_mask:#x}")
+        plan = pascal_unlock_plan(die, stock, release_mask=release_mask)
+        sm_acc = pascal_sm_accounting(die, plan["expected_status"])
         print(f"  plan: release {plan['released_tpcs']} TPC -> "
               f"STATUS_GPC0={plan['expected_status'][0]:#x} "
-              f"GPC0_FS={plan['expected_gpc_fs'][0]:#010x}; "
+              f"GPC0_FS={_pascal_fmt(plan['expected_gpc_fs'][0])}; expect "
+              f"{sm_acc['active_tpcs']} TPC / {sm_acc['active_sms']} SM active "
+              f"({sm_acc['sm_per_tpc']} SM/TPC, {sm_acc['cores_per_sm']} "
+              f"cores/SM -> {sm_acc['active_cores']} cores); "
               f"NVENC release mask {plan.get('nvenc_release', 0):#x} -> "
               f"OPT_NVENC_DISABLE={_pascal_fmt(plan.get('expected_opt_nvenc_disable'))} "
               f"STATUS_OPT_NVENC={_pascal_fmt(plan.get('expected_status_nvenc'))}")
+        if plan.get("surface_payload"):
+            print(f"  plan: surface payload (whole-GPC release mask "
+                  f"{plan['gpc_release_mask']:#x}, PES {plan['pes_release_mask']:#x}) -> "
+                  f"OPT_GPC_DISABLE after {plan['expected_opt_gpc_disable']:#x} "
+                  f"(CP {plan['expected_opt_gpc_disable_cp']:#x}) "
+                  f"OPT_TPC_DISABLE_CP after "
+                  f"{plan['expected_opt_tpc_disable_cp']:#x} "
+                  f"OPT_PES_DISABLE after {plan['expected_opt_pes_disable']:#x} "
+                  f"(CP {plan['expected_opt_pes_disable_cp']:#x}) "
+                  f"STATUS_OPT_GPC after {plan['expected_status_gpc']:#x} "
+                  f"STATUS_OPT_PES after {plan['expected_status_pes']}")
+        elif (stock.get('opt_gpc_disable') or 0) != 0:
+            print(f"  plan: OPT_GPC_DISABLE={stock['opt_gpc_disable']:#x} but no "
+                  "whole-GPC release applied (partial cut) - GPC stays "
+                  "fuse-disabled")
+        if plan.get("nvenc_release"):
+            print("  note: NVENC release requested - replay uses PR #674 "
+                  "two-pass XVE SW_RESET automation; vbios delivery stays "
+                  "single-pass and must not claim NVENC1 from "
+                  "STATUS_OPT_NVENC=0 alone. NEVER write XVE GPU_RESET "
+                  "(PCI config 0x700 bit0: hangs the host, PR #630).")
         if (stock.get('opt_nvenc_disable') or 0) & 0x3 and not plan.get('nvenc_release'):
             print("  note: OPT_NVENC_DISABLE is nonzero but no NVENC bit is "
                   "released (defect-marked or unreadable snapshot) - leaving "
@@ -11769,50 +12968,109 @@ def _run_pascal_unlock(devs, args):
             if rgc_used != 1:
                 print(f"  ramcfg: BIT 'M' RAM group count = {rgc_used} "
                       "(override with --ram-group-count)")
-        patched, prep = pascal_patch_image(
-            rom, stock, ram_group_count=rgc_used,
-            entry=getattr(args, "devinit_entry", None))
-        print(f"  patch: entry {prep['entry']:#x} entry-call {prep['entry_call']:#x} "
-              f"(displaced target {prep['orig_entry_target']:#x}) "
-              f"payload {prep['payload_len']} B / {len(prep['chunks'])} chunk(s)；"
-              f"stock {prep['stock_steps']} steps -> patched {prep['patched_steps']}")
-        spans = " ".join(f"{s:#x}..{e:#x}" for s, e in prep["patch_spans"])
-        print(f"  patch chunks: {spans}")
-        top = " ".join(f"{k}={v}" for k, v in
-                       sorted(prep['histogram'].items(), key=lambda x: -x[1])[:8])
-        print(f"  histogram: {top}")
-        # PMU DEVINIT upload/run plan（PR #653/#665 实际载具）。全部离线校验；
-        # dry-run 在这里停止，不触碰设备。
-        try:
-            pmu_plan = _pascal_pmu_plan(patched, prep["entry"])
-        except PascalUnlockError as e:
-            print(f"REFUSED: PMU upload plan: {e}", file=sys.stderr)
-            return 2
-        if not _pascal_pmu_contains(pmu_plan, prep["entry_call"], 3):
-            print(f"REFUSED: patched entry CALL {prep['entry_call']:#x} is outside "
-                  f"the uploaded boot-scripts blob {pmu_plan['scripts_addr']:#x}.."
-                  f"{pmu_plan['scripts_addr'] + pmu_plan['scripts_len']:#x}",
-                  file=sys.stderr)
-            return 2
-        for s, e in prep["patch_spans"]:
-            if not _pascal_pmu_contains(pmu_plan, s, e - s):
-                print(f"REFUSED: patch span {s:#x}..{e:#x} is outside the uploaded "
-                      f"boot-scripts blob {pmu_plan['scripts_addr']:#x}.."
-                      f"{pmu_plan['scripts_addr'] + pmu_plan['scripts_len']:#x} - "
-                      "PMU would never execute it", file=sys.stderr)
+        # PR #674: clearing OPT_NVENC_DISABLE with only one DEVINIT pass
+        # leaves NVENC1 floorswept (0xbadf1301). Replay uses the verified
+        # two-pass shape: pass 1 = zero-sense + NVENC + shadow restore;
+        # Host XVE SW_RESET preserving EN_SW/OPT/shadows; pass 2 = final
+        # GPC/TPC/PES/CP/NVENC writes with NO zero-sense.
+        two_pass = (payload_bytes is None and delivery == "replay"
+                    and bool(plan.get("nvenc_release")))
+        if payload_bytes is not None:
+            print(f"  note: --payload-file {payload_file} replaces the "
+                  "generated payload; the release plan/read-back gates and "
+                  "FUSECTRL/fuse checks still apply (single-pass only)")
+            if plan.get("surface_payload"):
+                print("  note: plan expects whole-GPC surface writes "
+                      "(GPC/PES/CP); the custom payload must include them or "
+                      "readback will report mismatches")
+        if two_pass:
+            try:
+                payload1 = pascal_unlock_two_pass_payload1(stock, plan)
+                payload2 = pascal_unlock_two_pass_payload2(plan)
+            except PascalUnlockError as e:
+                print(f"REFUSED: two-pass payload: {e}", file=sys.stderr)
                 return 2
-        app = pmu_plan["app"]
-        preos = pmu_plan["preos"]
-        print(f"  pmu: app 0x04 boot={app['boot_size']} B code={app['code_size']} B "
-              f"data={app['data_size']} B init_pmu={app['init_addr_pmu']:#x} "
-              f"args_pmu={app['args_addr_pmu']:#x}; tables={pmu_plan['tables_len']} B "
-              f"@{pmu_plan['tables_addr']:#x}; scripts={pmu_plan['scripts_len']} B "
-              f"@{pmu_plan['scripts_addr']:#x}; "
-              f"preos={('0x01 (' + str(preos['boot_size'] + preos['code_size'] + preos['data_size']) + ' B)') if preos else 'absent'}; "
-              f"upload writes devinit={pmu_plan['devinit_writes']} "
-              f"preos={pmu_plan['preos_writes']} "
-              f"total={pmu_plan['devinit_writes'] + pmu_plan['preos_writes']} "
-              "(writes only; falcon reset/read/poll not counted)")
+            print(f"  payload: two-pass XVE SW_RESET (pass1 {len(payload1)} B: "
+                  "zero-sense+NVENC+shadows; pass2 "
+                  f"{len(payload2)} B: final OPT writes, no zero-sense)")
+            pass_specs = [("pass1", payload1), ("pass2", payload2)]
+        elif payload_bytes is not None:
+            if plan.get("nvenc_release"):
+                print("  NOTE: --payload-file is single-pass; PR #674 shows "
+                      "NVENC1 needs the replay two-pass XVE SW_RESET. TPC "
+                      "readback remains valid; do not claim NVENC1 from "
+                      "STATUS_OPT_NVENC=0 alone.")
+            sha = hashlib.sha256(payload_bytes).hexdigest()
+            print(f"  payload mode: custom file {payload_file} "
+                  f"({len(payload_bytes)} B, sha256 {sha})")
+            pass_specs = [(None, payload_bytes)]
+        else:
+            if plan.get("nvenc_release"):
+                print("  NOTE: non-replay delivery is single-pass; PR #674 "
+                      "shows NVENC1 needs the replay two-pass XVE SW_RESET. "
+                      "TPC readback remains valid; do not claim NVENC1 from "
+                      "STATUS_OPT_NVENC=0 alone.")
+            pass_specs = [(None, None)]
+
+        built = []
+        for label, payload in pass_specs:
+            try:
+                p_img, p_prep = pascal_patch_image(
+                    rom, stock, ram_group_count=rgc_used,
+                    entry=getattr(args, "devinit_entry", None), plan=plan,
+                    payload=payload)
+            except PascalUnlockError as e:
+                print(f"REFUSED: {('[' + label + '] ') if label else ''}{e}",
+                      file=sys.stderr)
+                return 2
+            ep = f"patch[{label}]" if label else "patch"
+            print(f"  {ep}: entry {p_prep['entry']:#x} "
+                  f"entry-call {p_prep['entry_call']:#x} "
+                  f"(displaced target {p_prep['orig_entry_target']:#x}) "
+                  f"payload {p_prep['payload_len']} B / {len(p_prep['chunks'])} chunk(s)；"
+                  f"stock {p_prep['stock_steps']} steps -> patched {p_prep['patched_steps']}")
+            spans = " ".join(f"{s:#x}..{e:#x}" for s, e in p_prep["patch_spans"])
+            print(f"  {ep} chunks: {spans}")
+            top = " ".join(f"{k}={v}" for k, v in
+                           sorted(p_prep['histogram'].items(), key=lambda x: -x[1])[:8])
+            print(f"  histogram{('[' + label + ']') if label else ''}: {top}")
+            # PMU DEVINIT upload/run plan（PR #653/#665 实际载具）。全部离线校验；
+            # dry-run 在这里停止，不触碰设备。
+            try:
+                p_plan = _pascal_pmu_plan(p_img, p_prep["entry"])
+            except PascalUnlockError as e:
+                print(f"REFUSED: PMU upload plan{(' [' + label + ']') if label else ''}: {e}",
+                      file=sys.stderr)
+                return 2
+            if not _pascal_pmu_contains(p_plan, p_prep["entry_call"], 3):
+                print(f"REFUSED: patched entry CALL {p_prep['entry_call']:#x} is outside "
+                      f"the uploaded boot-scripts blob {p_plan['scripts_addr']:#x}.."
+                      f"{p_plan['scripts_addr'] + p_plan['scripts_len']:#x}",
+                      file=sys.stderr)
+                return 2
+            for s, e in p_prep["patch_spans"]:
+                if not _pascal_pmu_contains(p_plan, s, e - s):
+                    print(f"REFUSED: patch span {s:#x}..{e:#x} is outside the uploaded "
+                          f"boot-scripts blob {p_plan['scripts_addr']:#x}.."
+                          f"{p_plan['scripts_addr'] + p_plan['scripts_len']:#x} - "
+                          "PMU would never execute it", file=sys.stderr)
+                    return 2
+            app = p_plan["app"]
+            preos = p_plan["preos"]
+            pm = f"pmu[{label}]" if label else "pmu"
+            print(f"  {pm}: app 0x04 boot={app['boot_size']} B code={app['code_size']} B "
+                  f"data={app['data_size']} B init_pmu={app['init_addr_pmu']:#x} "
+                  f"args_pmu={app['args_addr_pmu']:#x}; tables={p_plan['tables_len']} B "
+                  f"@{p_plan['tables_addr']:#x}; scripts={p_plan['scripts_len']} B "
+                  f"@{p_plan['scripts_addr']:#x}; "
+                  f"preos={('0x01 (' + str(preos['boot_size'] + preos['code_size'] + preos['data_size']) + ' B)') if preos else 'absent'}; "
+                  f"upload writes devinit={p_plan['devinit_writes']} "
+                  f"preos={p_plan['preos_writes']} "
+                  f"total={p_plan['devinit_writes'] + p_plan['preos_writes']} "
+                  "(writes only; falcon reset/read/poll not counted)")
+            built.append((label, p_img, p_prep, p_plan))
+        patched, prep, pmu_plan = built[0][1], built[0][2], built[0][3]
+        pass2_spec = built[1] if len(built) > 1 else None
         # Trailer/oracle plan: replay must upload a probe image first because
         # the PMU checks the 48 B trailer before running patched scripts.
         trailer_off = getattr(args, "trailer_offset", None)
@@ -11827,16 +13085,31 @@ def _run_pascal_unlock(devs, args):
             print("REFUSED: 48 B trailer not located (pass --trailer-offset)",
                   file=sys.stderr)
             return 2
-        try:
-            _pascal_validate_trailer_location(patched, trailer_off, pmu_plan,
-                                              prep["patch_spans"])
-        except PascalUnlockError as e:
-            print(f"REFUSED: trailer location: {e}", file=sys.stderr)
-            return 2
+        for label, p_img, p_prep, p_plan in built:
+            if label is not None:
+                try:
+                    p_walk = pascal_walk_all_scripts(p_img, p_prep["entry"], rgc_used)
+                    t2 = pascal_find_trailer(p_img, p_walk, p_prep["entry"])
+                except PascalUnlockError as e:
+                    print(f"REFUSED: trailer walk [{label}]: {e}", file=sys.stderr)
+                    return 2
+                if t2 != trailer_off:
+                    print(f"REFUSED: {label} trailer offset {t2} != "
+                          f"pass1 {trailer_off:#x}", file=sys.stderr)
+                    return 2
+            try:
+                _pascal_validate_trailer_location(
+                    p_img, trailer_off, p_plan, p_prep["patch_spans"])
+            except PascalUnlockError as e:
+                print(f"REFUSED: trailer location{(' [' + label + ']') if label else ''}: {e}",
+                      file=sys.stderr)
+                return 2
         stock_trailer = rom[trailer_off:trailer_off + PASCAL_UNLOCK_TRAILER_LEN]
         print(f"  oracle: trailer @{trailer_off:#x} (48 B, stock {stock_trailer[:8].hex()}..); "
               "replay uses SBR#1 probe (mailbox 0x7000) -> PMU DMEM BRSS+0x24/+0x44 "
-              "H0/H1 capture -> SBR#2 final upload")
+              "H0/H1 capture -> SBR#2 final upload"
+              + ("; two-pass probes both images cold, then final pass1 -> XVE "
+                 "SW_RESET -> final pass2" if two_pass else ""))
         if dry:
             print("  dry-run: 计划验证完毕 - 无 GPU 写/复位（仅只读 BAR0 与状态检查）")
             return 0
@@ -11915,78 +13188,151 @@ def _run_pascal_unlock(devs, args):
 
         rc = 1  # failure default: Ctrl-C/exception during replay must keep the state file
         if delivery == "replay":
-            # 4a-1. PMU probe: patched script + stock trailer -> expected
-            # refusal 0x7000; computed H0/H1 stay in PMU DMEM at BRSS+0x24/+0x44.
-            _pascal_state_write({**state, "stage": "replay-probe", "t": time.time()})
             pmu_touched = True
-            probe_rep = None
-            try:
-                probe_rep = _pascal_pmu_upload_run(
-                    bar, patched, pmu_plan, expect_refused=True)
-            except PascalUnlockError as e:
-                print(f"  pmu probe FAILED: {e}", file=sys.stderr)
-            if probe_rep is not None:
+
+            def _probe_capture(label, img, pprep, pplan):
+                """Cold probe upload -> capture H0/H1 -> build final image."""
+                ltag = f" [{label}]" if label else ""
+                _pascal_state_write({**state,
+                                     "stage": f"replay-probe-{label or '1'}",
+                                     "t": time.time()})
+                try:
+                    probe_rep = _pascal_pmu_upload_run(
+                        bar, img, pplan, expect_refused=True)
+                except PascalUnlockError as e:
+                    print(f"  pmu probe{ltag} FAILED: {e}", file=sys.stderr)
+                    return None
                 if probe_rep["mailbox"] != 0x00007000:
-                    print(f"  REFUSED: probe mailbox={probe_rep['mailbox']:#010x} "
-                          "!= expected refusal 0x7000 - unexpected PMU trailer "
-                          "behavior; aborting without final upload or read-back",
+                    print(f"  REFUSED: probe{ltag} mailbox="
+                          f"{probe_rep['mailbox']:#010x} != expected refusal "
+                          "0x7000 - unexpected PMU trailer behavior; aborting "
+                          "without final upload or read-back", file=sys.stderr)
+                    return None
+                print(f"  oracle{ltag}: probe upload refused as expected "
+                      f"(mailbox={probe_rep['mailbox']:#010x} "
+                      f"CPUCTL={probe_rep['cpuctl']:#010x}) - script did not run")
+                found = _pascal_dmem_find_marker(bar)
+                if found is None:
+                    print(f"  REFUSED:{ltag} BRSS marker not found in PMU DMEM "
+                          "0x400..0x800 after probe refusal - cannot capture "
+                          "H0/H1 oracle", file=sys.stderr)
+                    return None
+                blob, base, enc, rel = found
+                h0 = blob[rel + 0x24:rel + 0x34]
+                h1 = blob[rel + 0x44:rel + 0x54]
+                print(f"  oracle{ltag}: BRSS @PMU DMEM {base + rel:#x} "
+                      f"(shift={enc[0]} aincr={enc[1]:#x}); H0 @ +0x24, "
+                      f"H1 @ +0x44")
+                print(f"  oracle{ltag}: h0={h0.hex()} h1={h1.hex()}")
+                try:
+                    _pascal_validate_oracle_digests(h0, h1, stock_trailer)
+                    return _pascal_build_final_image(
+                        img, trailer_off, h0, h1, pprep["entry"],
+                        rgc_used, pprep["entry_call"], pprep["patch_spans"])
+                except PascalUnlockError as e:
+                    print(f"  REFUSED: oracle/final image{ltag}: {e}",
                           file=sys.stderr)
-                    rc = 1
-                else:
-                    print(f"  oracle: probe upload refused as expected (mailbox="
-                          f"{probe_rep['mailbox']:#010x} CPUCTL="
-                          f"{probe_rep['cpuctl']:#010x}) - script did not run")
-                    found = _pascal_dmem_find_marker(bar)
-                    if found is None:
-                        print("  REFUSED: BRSS marker not found in PMU DMEM "
-                              "0x400..0x800 after probe refusal - cannot capture "
-                              "H0/H1 oracle", file=sys.stderr)
+                    return None
+
+            # 4a-1. Probe/final trailer oracle for each image while cold.
+            # Two-pass probes both images before any final upload runs, so
+            # the preserving XVE SW_RESET between passes never resets cold.
+            captures = []
+            p1_final = _probe_capture("pass1" if two_pass else None,
+                                      patched, prep, pmu_plan)
+            if p1_final is None:
+                rc = 1
+            else:
+                captures.append(p1_final)
+                if two_pass:
+                    try:
+                        bar.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    bar = None
+                    _pascal_state_write({**state,
+                                         "stage": "replay-probe2-reset",
+                                         "t": time.time()})
+                    bar = _reset_and_reopen()
+                    if bar is None:
+                        return 2
+                    _, p2_img, p2_prep, p2_plan = pass2_spec
+                    p2_final = _probe_capture("pass2", p2_img, p2_prep, p2_plan)
+                    if p2_final is None:
                         rc = 1
+                        captures.append(None)
                     else:
-                        blob, base, enc, rel = found
-                        h0 = blob[rel + 0x24:rel + 0x34]
-                        h1 = blob[rel + 0x44:rel + 0x54]
-                        print(f"  oracle: BRSS @PMU DMEM {base + rel:#x} "
-                              f"(shift={enc[0]} aincr={enc[1]:#x}); H0 @ +0x24, "
-                              f"H1 @ +0x44")
-                        print(f"  oracle: h0={h0.hex()} h1={h1.hex()}")
-                        try:
-                            _pascal_validate_oracle_digests(h0, h1, stock_trailer)
-                            final_img, final_plan = _pascal_build_final_image(
-                                patched, trailer_off, h0, h1, prep["entry"],
-                                rgc_used, prep["entry_call"], prep["patch_spans"])
-                        except PascalUnlockError as e:
-                            print(f"  REFUSED: oracle/final image: {e}", file=sys.stderr)
+                        captures.append(p2_final)
+
+            if captures and all(c is not None for c in captures):
+                # 4a-2. Cold reset -> final pass 1 upload (trailer now carries
+                # captured H0/H1), then optional PRE_OS.
+                try:
+                    bar.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                bar = None
+                _pascal_state_write({**state, "stage": "replay-final-reset",
+                                     "t": time.time()})
+                bar = _reset_and_reopen()
+                if bar is None:
+                    return 2
+                _pascal_state_write({**state, "stage": "replay-final",
+                                     "t": time.time()})
+                final_img, final_plan = captures[0]
+                rep = None
+                try:
+                    rep = _pascal_pmu_upload_run(bar, final_img, final_plan)
+                except PascalUnlockError as e:
+                    print(f"  pmu final DEVINIT FAILED: {e}", file=sys.stderr)
+                if rep is not None:
+                    print(f"  pmu: DEVINIT final upload/run OK: "
+                          f"mailbox={rep['mailbox']:#010x} "
+                          f"CPUCTL={rep['cpuctl']:#010x} "
+                          f"preos={'ran' if rep['preos_ran'] else 'skipped'} "
+                          f"upload_writes_devinit={final_plan['devinit_writes']} "
+                          f"preos={final_plan['preos_writes']}")
+                    if two_pass:
+                        # Pass 1 only did zero-sense + NVENC + shadows. Read it
+                        # back before the preserving XVE SW_RESET, then run
+                        # pass 2 (final OPT writes) without a bus reset.
+                        if not _pascal_readback_verify_stage1(
+                                bar, die, plan, stock):
+                            print(red("  READBACK STAGE1 MISMATCH - 读回是唯一判据；"
+                                      "同会话不再重试"), file=sys.stderr)
                             rc = 1
                         else:
-                            # 4a-2. Reset #2 -> final image upload (trailer now
-                            # carries captured H0/H1), then optional PRE_OS.
+                            print(green("  readback stage1 OK"))
                             try:
-                                bar.close()
-                            except Exception:  # noqa: BLE001
-                                pass
-                            bar = None
-                            _pascal_state_write({**state,
-                                                 "stage": "replay-final-reset",
-                                                 "t": time.time()})
-                            bar = _reset_and_reopen()
-                            if bar is None:
-                                return 2
-                            _pascal_state_write({**state, "stage": "replay-final",
-                                                 "t": time.time()})
-                            try:
-                                rep = _pascal_pmu_upload_run(bar, final_img, final_plan)
+                                _pascal_xve_sw_reset_preserve(
+                                    bar, devpath, boot0, die, plan, stock)
                             except PascalUnlockError as e:
-                                print(f"  pmu final DEVINIT FAILED: {e}", file=sys.stderr)
-                                rep = None
-                            if rep is not None:
-                                rc = 0
-                                print(f"  pmu: DEVINIT final upload/run OK: "
-                                      f"mailbox={rep['mailbox']:#010x} "
-                                      f"CPUCTL={rep['cpuctl']:#010x} "
-                                      f"preos={'ran' if rep['preos_ran'] else 'skipped'} "
-                                      f"upload_writes_devinit={final_plan['devinit_writes']} "
-                                      f"preos={final_plan['preos_writes']}")
+                                print(f"  sw-reset FAILED: {e}", file=sys.stderr)
+                                rc = 1
+                            else:
+                                final2_img, final2_plan = captures[1]
+                                _pascal_state_write({**state,
+                                                     "stage": "replay-pass2",
+                                                     "t": time.time()})
+                                rep2 = None
+                                try:
+                                    rep2 = _pascal_pmu_upload_run(
+                                        bar, final2_img, final2_plan)
+                                except PascalUnlockError as e:
+                                    print(f"  pmu pass2 DEVINIT FAILED: {e}",
+                                          file=sys.stderr)
+                                if rep2 is not None:
+                                    print(f"  pmu: DEVINIT pass2 upload/run OK "
+                                          f"(no SBR): "
+                                          f"mailbox={rep2['mailbox']:#010x} "
+                                          f"CPUCTL={rep2['cpuctl']:#010x} "
+                                          f"preos={'ran' if rep2['preos_ran'] else 'skipped'} "
+                                          f"upload_writes_devinit="
+                                          f"{final2_plan['devinit_writes']} "
+                                          f"preos={final2_plan['preos_writes']}")
+                                    rc = 0
+                    else:
+                        rc = 0
         else:
             # 4b. vbios 车道：calib → probe → final（每轮复位+模块循环；
             # 车道内每轮自行复位并重开 BAR0，先关掉主流程的映射）
@@ -12000,7 +13346,8 @@ def _run_pascal_unlock(devs, args):
 
         # 5. 读回判据（replay 车道；vbios 车道以 open 成功+轮内读回为准）
         if rc == 0 and delivery == "replay":
-            if not _pascal_readback_verify(bar, die, plan, stock):
+            if not _pascal_readback_verify(
+                    bar, die, plan, stock, prep.get("expect_en_sw", 1)):
                 print(red("  READBACK MISMATCH - 读回是唯一判据；同会话不再重试"),
                       file=sys.stderr)
                 _pascal_state_write({**state, "stage": "readback-failed",
@@ -12046,7 +13393,8 @@ def _run_pascal_unlock(devs, args):
 
     # 7. 终验：原厂驱动接管后的 SM 数与寄存器读回（Pascal 专用核验）
     time.sleep(2.0)
-    ok = _pascal_verify_sm(devpath, bdf, die, plan, stock)
+    ok = _pascal_verify_sm(devpath, bdf, die, plan, stock,
+                           prep.get("expect_en_sw", 1))
     return 0 if ok else 1
 
 
@@ -15764,19 +17112,6 @@ def _run_ovr_race_linux(devs, cfg, args):
     return 1 if failed else 0
 
 
-def bdf_matches(full_bdf, wanted):
-    """Match a full sysfs BDF against a full or bus:dev.fn selector.
-
-    Rejects bare dev.fn (e.g. "00.0") and partial bus suffixes (e.g. "5:00.0"
-    matching "15:00.0") so multi-GPU hosts never fan out to unintended cards.
-    """
-    full = full_bdf.strip().lower()
-    want = wanted.strip().lower()
-    if not want or ":" not in want:
-        return False
-    return full == want or full.endswith(":" + want)
-
-
 def main():
     global _FORCE_DIAG_KILL_HOLDERS
     ap = argparse.ArgumentParser()
@@ -15969,6 +17304,13 @@ def main():
     ap.add_argument("--rom", default=None, metavar="PATH",
                     help="with --pascal-unlock: use this 256 KiB VBIOS dump instead "
                          "of a live PROM read")
+    ap.add_argument("--dump-vbios", "--extract-vbios", dest="dump_vbios",
+                    default=None, metavar="PATH",
+                    help="READ-ONLY standalone mode: best-effort live VBIOS RAW dump "
+                         "to PATH (pci-sysfs rom lane like nvoc-cli, fallback BAR0 "
+                         "NV_PROM; prints the Linux NvAPI_GPU_GetVbiosImage "
+                         "NOT_IMPLEMENTED limitation if neither works). Cannot be "
+                         "combined with other modes; only --bdf/--select may accompany it")
     ap.add_argument("--devinit-entry", type=lambda x: int(x, 0), default=None,
                     metavar="HEX",
                     help="with --pascal-unlock: override the BIT 'I' main script "
@@ -15990,6 +17332,36 @@ def main():
     ap.add_argument("--force-multi-tpc", action="store_true",
                     help="with --pascal-unlock: allow releasing more than one TPC "
                          "(defective-bin risk; default refuses)")
+    ap.add_argument("--release-tpc", "--release-tpcs",
+                    "--pascal-release-tpc", "--pascal-release-tpcs",
+                    dest="release_tpc", nargs="+", action="extend", default=None,
+                    metavar="SELECTOR",
+                    help="with --pascal-unlock: release only the named TPC(s), "
+                         "e.g. --release-tpc GPC0,TPC1 or "
+                         "--release-tpc GPC0.TPC1 GPC5.TPC0 (one or more "
+                         "GPC<g>,TPC<t> / GPC<g>.TPC<t> selectors, separated by "
+                         "comma/semicolon/whitespace or repeated flags). Only "
+                         "stock-disabled, non-defective TPCs; out-of-range or "
+                         "non-disabled selections are refused. Mutually "
+                         "exclusive with --release-mask. Default releases all "
+                         "stock-disabled TPCs")
+    ap.add_argument("--release-mask", "--pascal-release-mask",
+                    dest="release_mask", default=None, metavar="HEX",
+                    help="with --pascal-unlock: raw bitmask form of "
+                         "--release-tpc (subset of stock OPT_TPC_DISABLE bits); "
+                         "diagnostic/partial unlock. Default releases all")
+    ap.add_argument("--payload-file", "--pascal-payload-file",
+                    dest="pascal_payload_file", default=None, metavar="PATH",
+                    help="with --pascal-unlock: use a raw BIP3 instruction "
+                         "stream read from PATH instead of the built-in payload "
+                         "builder (e.g. `falcgen bip3-gen --out payload.bin`). "
+                         "Only write/RMW/delay instructions are accepted; no "
+                         "trailing DONE. Still subject to ROM free-0x71 fit, "
+                         "stock fuse baseline/FUSECTRL gates, release plan and "
+                         "read-back verification; pass the matching "
+                         "--release-tpc/mask so the plan expects the custom "
+                         "payload's OPT_TPC_DISABLE value. Custom payload files "
+                         "are single-pass only")
     ap.add_argument("--pmu-dmem-dump", default=None, metavar="A-B",
                     help="READ-ONLY: dump PMU DMEM via the Falcon DMEMC/DMEMD port "
                          "(both address encodings) for oracle-slot calibration; "
@@ -16095,6 +17467,20 @@ def main():
     if (args.ovr_race and sys.platform.startswith("linux")
             and args.trigger_cmd is None):
         args.trigger_cmd = "modprobe nvidia NVreg_DynamicPowerManagement=0x00"
+    if args.dump_vbios is not None:
+        if not str(args.dump_vbios).strip():
+            print("--dump-vbios requires a non-empty output path", file=sys.stderr)
+            return 2
+        conflict = bool(
+            pokes or reads or args.reapply or args.prom_bit or fuserows is not None
+            or args.fuse_window or args.fuse_json or args.bar1_scan
+            or args.bar1_scan_write or args.force_diag or args.inventory
+            or args.platform_window or args.ovr_race or args.ecc_override is not None
+            or args.xve_cold_reset or args.pmu_dmem_dump or args.pascal_unlock)
+        if conflict:
+            print("--dump-vbios is a standalone read-only mode: only --bdf/--select "
+                  "may accompany it", file=sys.stderr)
+            return 2
     ovr_tuning_given = any([
         args.gpc is not None,
         args.all_rec,
@@ -16233,10 +17619,13 @@ def main():
         args.delivery is not None or args.rom is not None
         or args.devinit_entry is not None or args.trailer_offset is not None
         or args.ram_group_count is not None or args.ram_group is not None
-        or args.force_multi_tpc)
+        or args.force_multi_tpc or args.release_mask is not None
+        or args.release_tpc is not None
+        or args.pascal_payload_file is not None)
     if not args.pascal_unlock and pascal_only_given:
         print("--delivery/--rom/--devinit-entry/--trailer-offset/"
-              "--ram-group-count/--ram-group/--force-multi-tpc require "
+              "--ram-group-count/--ram-group/--force-multi-tpc/"
+              "--release-tpc/--release-mask/--payload-file require "
               "--pascal-unlock", file=sys.stderr)
         return 2
 
@@ -16259,6 +17648,42 @@ def main():
         if args.trailer_offset is not None and not (0 <= args.trailer_offset <= 0x3FFD0):
             print("--trailer-offset out of range (0..0x3ffd0)", file=sys.stderr)
             return 2
+        if args.release_mask is not None:
+            raw = args.release_mask.strip()
+            hv = raw[2:] if raw.lower().startswith("0x") else raw
+            try:
+                if not hv:
+                    raise ValueError
+                m = int(hv, 16)
+                if not (0 <= m <= 0xFFFF_FFFF):
+                    raise ValueError
+            except ValueError:
+                print(f"--release-mask {args.release_mask!r}: not a hex u32",
+                      file=sys.stderr)
+                return 2
+            args.release_mask = m
+        selectors = []
+        if args.release_tpc is not None:
+            try:
+                for tok in args.release_tpc:
+                    selectors.extend(parse_pascal_release_tpc_selectors(tok))
+            except PascalUnlockError as e:
+                print(f"--release-tpc: {e}", file=sys.stderr)
+                return 2
+        args.release_tpc_selectors = selectors
+        if args.release_mask is not None and selectors:
+            print("--release-mask and --release-tpc are mutually exclusive",
+                  file=sys.stderr)
+            return 2
+        if args.pascal_payload_file is not None:
+            if not args.pascal_payload_file:
+                print("--payload-file path must not be empty", file=sys.stderr)
+                return 2
+            try:
+                pascal_load_payload_file(args.pascal_payload_file)
+            except PascalUnlockError as e:
+                print(f"REFUSED: {e}", file=sys.stderr)
+                return 2
         conflict = bool(
             pokes or reads or args.reapply or args.prom_bit or fuserows is not None
             or args.fuse_window or args.fuse_json or args.bar1_scan
@@ -16269,7 +17694,8 @@ def main():
         if conflict:
             print("--pascal-unlock is a standalone write mode: only --bdf/--select, "
                   "--delivery, --rom, --devinit-entry, --trailer-offset, "
-                  "--ram-group-count/--ram-group, --force-multi-tpc and --dry-run "
+                  "--ram-group-count/--ram-group, --force-multi-tpc, "
+                  "--release-tpc/--release-mask, --payload-file and --dry-run "
                   "may accompany it", file=sys.stderr)
             return 2
         if args.delivery == "vbios" and (args.ram_group_count is not None
@@ -16296,7 +17722,12 @@ def main():
 
     devs = find_gpus()
     if args.bdf:
-        devs = [(b, p) for (b, p) in devs if bdf_matches(b, args.bdf)]
+        try:
+            devs = [(b, p) for (b, p) in devs
+                    if bdf_filter_matches(b, args.bdf)]
+        except ValueError as e:
+            print(f"REFUSED: {e}", file=sys.stderr)
+            return 2
     if not devs:
         print("no NVIDIA display controller found", file=sys.stderr)
         return 1
@@ -16314,6 +17745,9 @@ def main():
             file=sys.stderr,
         )
         return 2
+
+    if args.dump_vbios is not None:
+        return _run_dump_vbios(devs, args.dump_vbios)
 
     if ovr_cfg is not None:
         if sys.platform.startswith("linux"):

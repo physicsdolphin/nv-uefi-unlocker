@@ -38,12 +38,47 @@ falcgen synth --family tu102 --gate cmp40hx --out v67-cmp40hx-gen3.bin
 # Raw write chain (passes the frame-budget check; over-budget chains are
 # refused with the per-die limit table)
 falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
+
+# Pascal/Maxwell BIP3 devinit payload: arbitrary offsets, arbitrary write count
+falcgen bip3-gen --writes 0x21354=0,0x21414=0 --zero-sense --en-sw \
+  --shadows 1,1,4,1,1,1,1,1 --rom gp104.rom --out pascal.bin
 ```
 
 `--out` also writes a manifest sidecar `<out>.manifest.txt`: write chain,
 marker, expected readbacks, preconditions (FEAT PLM write-enable nibble
 [7:4]==8 check, Turing relock-tail note), UNPROVEN flags. Placing a payload
 on a stick is a user-gated decision; executing it on hardware is another.
+
+`bip3-gen` emits a BIT 'I' devinit instruction stream (no trailing DONE; the
+patcher adds CALL/DONE seams): arbitrary `addr=value` writes, with adjacent
+ascending addresses compacted into `0x58` sequences (<=255 values per
+instruction, lower with `--seq-max`; total capped by `--max-bytes`, default
+65535); `--no-compact` forces one 9-byte `0x7A` per write. `--rom` measures provably free `0x71`
+padding with the ssdiag patcher's rules and checks placement (4-byte seam per
+run, split only on instruction boundaries); e.g. 100+31 B runs = 123 B usable.
+`bip3-gen --rom <vbios> --inspect` scans and reports per-run capacity and
+write counts without generating a payload. On Windows, read the live full ROM
+directly through the built-in minimal NVAPI wrapper: `--rom nvapi` (alias
+`auto`) loads `nvapi64.dll` → `nvapi_QueryInterface` →
+`NvAPI_GPU_GetVbiosImage` (V2 16-byte request struct + capacity ladder); no
+external tool or temp file, image stays in memory. `--gpu-bus <bus>` selects
+the physical GPU by PCI bus (preferred exact selector); `--gpu <index>` is
+the 0-based fallback. With >1 NVAPI GPU and no selector it refuses and lists
+every GPU's index/bus/PCI ID instead of guessing. On Linux use
+`tools/diag-unlock.py --dump-vbios stock.rom` for best-effort full-ROM
+extraction (pci-sysfs rom first, BAR0 NV_PROM fallback; if both fail it
+reports that `NvAPI_GPU_GetVbiosImage` is NOT_IMPLEMENTED in the Linux
+driver), then pass `--rom stock.rom`. A manually dumped ROM still works via
+`--rom <file>`.
+Safety gates: FUSECTRL only `{0x04000000,0x04000003,0}`, FUSEADDR/FUSEWDATA/
+FUSETIME_* are never emitted; NV_FUSE addresses outside the known allowlist
+are allowed for research but the ssdiag patcher's fuse gate requires them to
+match the stock baseline. **Artifact boundary**: the `bip3-gen` payload and
+manifest contain only first-principles BIP3 opcodes and caller-supplied
+numeric values — zero NVIDIA VBIOS/firmware bytes; `--rom` is a read-only
+capacity measurement and copies no ROM content. Patching the payload into a
+full ROM still yields an image containing stock NVIDIA bytes; keep it out of
+git.
 
 ## Subcommands
 
@@ -57,7 +92,8 @@ on a stick is a user-gated decision; executing it on hardware is another.
 | `sim` | Full-flow replay with architecture-based family selection (static IMEM/DMEM + per-step trace; `--full-flow`/`--param`/`--stall`/`--stall-reads-after`/`--start-pc`/`--start-sp`/`--r0/--r1/--r3/--r9`) |
 | `synth` | Payload synthesis: raw write chain or gate preset + frame-budget check + golden diff + manifest |
 | `bip3-dis` | Pascal/Maxwell VBIOS devinit (BIT 'I' BIP3 bytecode) disassembly (control-flow walk from the BIT 'I' main script entry by default; `--entry`/`--ram-groups`/`--count`; full opcode table incl. Volta-era entries, per-opcode provenance) |
-| `bip3-walk` | BIP3 control-flow walk + opcode histogram + NV_FUSE-block write set + PR #653 fuse-gate verdict (FUSECTRL whitelist/allowlist incl. PR #674 `OPT_NVENC_DISABLE`; read-only) |
+| `bip3-walk` | BIP3 control-flow walk + opcode histogram + NV_FUSE-block write set + PR #653 fuse-gate verdict (FUSECTRL whitelist/allowlist incl. PR #674 `OPT_NVENC_DISABLE` and the GP104/GP100 GPC/TPC/PES + `_CP` mirror unlock registers; read-only) |
+| `bip3-gen` | Generic BIP3 devinit payload generator: arbitrary offsets and write counts (`--writes` repeatable or `--writes-file`); optional `--zero-sense`/`--en-sw`/`--shadows`/`--skip-shadow`; auto `0x58` compaction of adjacent addresses (`--no-compact` disables); `--rom` measures free `0x71` capacity and checks placement; `--out`/`--golden`/manifest; FUSECTRL whitelist + OTP gates |
 
 ## Milestones (all landed)
 

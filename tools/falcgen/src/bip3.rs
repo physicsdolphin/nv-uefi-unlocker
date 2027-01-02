@@ -30,6 +30,17 @@ pub const OPT_NVENC_DISABLE: u32 = 0x0002_1414;
 pub const OPT_NVENC_DEFECTIVE: u32 = 0x0002_15DC;
 pub const STATUS_OPT_TPC_GPC0: u32 = 0x0002_1C38;
 pub const STATUS_OPT_NVENC: u32 = 0x0002_1D68;
+/// GP104 whole-GPC release surface (PR #630 comment / PR #674; addresses
+/// verified against docs/pascal-gp104-fuse-reference.md + evidence dump).
+pub const OPT_GPC_DISABLE: u32 = 0x0002_1350;
+pub const OPT_GPC_DISABLE_CP: u32 = 0x0002_122C;
+pub const OPT_TPC_DISABLE_CP: u32 = 0x0002_1230;
+pub const OPT_PES_DISABLE: u32 = 0x0002_1690;
+pub const OPT_PES_DISABLE_CP: u32 = 0x0002_1694;
+pub const OPT_GPC_DEFECTIVE: u32 = 0x0002_15C4;
+pub const OPT_PES_DEFECTIVE: u32 = 0x0002_1698;
+pub const STATUS_OPT_GPC: u32 = 0x0002_1C1C;
+pub const STATUS_OPT_PES_GPC0: u32 = 0x0002_1DBC;
 pub const GPC_BASE: u32 = 0x0050_0000; // + g*0x8000, FS_GPC at +0x2608
 pub const NV_FUSE_BASE: u32 = 0x0002_1000;
 pub const NV_FUSE_END: u32 = 0x0002_1F54;
@@ -48,6 +59,23 @@ pub const UNLOCK_SHADOWS: [u32; 8] = [
 
 /// FUSECTRL 唯一允许写值（PD_CTRL idle / PD_CTRL+SENSE_CTRL / 清零）。
 pub const FUSECTRL_VALUES: [u32; 3] = [0x0400_0000, 0x0400_0003, 0x0000_0000];
+
+/// Whether `addr` is an OPT/shadow fuse register the unlock payloads may
+/// write (everything else inside NV_FUSE is refused unless it is a stock
+/// baseline write or FUSECTRL with a whitelisted literal).
+pub fn is_unlock_fuse_reg(addr: u32) -> bool {
+    matches!(
+        addr,
+        EN_SW_OVERRIDE
+            | OPT_TPC_DISABLE
+            | OPT_NVENC_DISABLE
+            | OPT_GPC_DISABLE
+            | OPT_GPC_DISABLE_CP
+            | OPT_TPC_DISABLE_CP
+            | OPT_PES_DISABLE
+            | OPT_PES_DISABLE_CP
+    ) || UNLOCK_SHADOWS.contains(&addr)
+}
 
 /// 熔丝控制器里任何脚本都不得写的寄存器（OTP 编程路径）。
 pub const FUSECTRL_FORBIDDEN: [u32; 6] = [
@@ -885,19 +913,15 @@ pub fn fuse_baseline(
     out
 }
 
-/// 校验解码写集：NV_FUSE 块内只允许 FUSECTRL 白名单三值 + EN_SW_OVERRIDE
-/// + OPT_TPC_DISABLE + OPT_NVENC_DISABLE + 八影子 + baseline 中 stock 脚本原有的不变写；
+/// 校验解码写集：NV_FUSE 块内只允许 FUSECTRL 白名单三值 + 解锁 allowlist
+/// （EN_SW_OVERRIDE/OPT_TPC/OPT_NVENC/GP104 GPC+TPC+PES 及 `_CP` 镜像/
+/// 八影子）+ baseline 中 stock 脚本原有的不变写；
 /// FUSEADDR/FUSEWDATA/FUSETIME_* 一律违规。返回违规描述（空 = 干净）。
 pub fn fuse_gate_with_baseline(
     writes: &[(&'static str, u32, Option<u32>, bool)],
     baseline: &std::collections::BTreeSet<(u32, Option<u32>, bool)>,
 ) -> Vec<String> {
     let mut v = Vec::new();
-    let allowed: Vec<u32> = std::iter::once(EN_SW_OVERRIDE)
-        .chain(std::iter::once(OPT_TPC_DISABLE))
-        .chain(std::iter::once(OPT_NVENC_DISABLE))
-        .chain(UNLOCK_SHADOWS.iter().copied())
-        .collect();
     for (name, raw_addr, val, rmw) in writes {
         // nouveau init_nvreg: clear low 2 bits; bits 31/30/29 are display
         // head/OR/link selectors that add small runtime offsets. Normalize low
@@ -933,7 +957,7 @@ pub fn fuse_gate_with_baseline(
             }
         } else if (NV_FUSE_BASE..=NV_FUSE_END).contains(addr)
             && *addr != FUSECTRL
-            && !allowed.contains(addr)
+            && !is_unlock_fuse_reg(*addr)
             && !baseline.contains(&(*addr, *val, *rmw))
         {
             v.push(format!(
@@ -1111,6 +1135,531 @@ pub fn unlock_payload_bytes_full(
         }
     }
     out
+}
+
+/// Register values written by a GP104 whole-GPC release payload.
+/// Adjacent register pairs are emitted with 0x58 ZM_REG_SEQUENCE (14 B per
+/// pair instead of 18 B) and the last four shadows are one 0x58 sequence,
+/// keeping the payload at 142 B (151 B with NVENC) instead of 186+ B.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpcReleaseValues {
+    pub opt_gpc_disable: u32,
+    pub opt_tpc_disable: u32,
+    pub opt_gpc_disable_cp: u32,
+    pub opt_tpc_disable_cp: u32,
+    pub opt_pes_disable: u32,
+    pub opt_pes_disable_cp: u32,
+    pub opt_nvenc_disable: Option<u32>,
+}
+
+/// Full GP104/GP100 GPC/TPC/PES surface payload (PR #630 / #674): zero-sense
+/// FUSECTRL sequence, EN_SW_OVERRIDE=1, the six GPC/TPC/PES disable shadows
+/// and their `_CP` mirrors as three contiguous `0x58` pairs, optional
+/// NVENC write, and the stock Row 0/1 shadows (last four compacted).
+///
+/// `skip_jtagkey_shadow` is the GP100 policy: OPT_JTAGKEY_ACC_DIS (0x211f8)
+/// is R--4R read-only (no shadow write), so its ZM write is omitted. The
+/// payload is then 9 B shorter: 133 B without NVENC / 142 B with (GP104:
+/// 142 B / 151 B). The GP100 payload is also used for TPC-only releases
+/// (GPU0 evidence: GPC_DISABLE=0, PES=0x2 preserved, TPC + CP mirror cleared).
+pub fn unlock_payload_bytes_gpc_release_with_shadow_policy(
+    shadows: &[u32; 8],
+    w: &GpcReleaseValues,
+    skip_jtagkey_shadow: bool,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(160);
+    let zm = |reg: u32, val: u32, out: &mut Vec<u8>| {
+        out.push(0x7A);
+        out.extend_from_slice(&reg.to_le_bytes());
+        out.extend_from_slice(&val.to_le_bytes());
+    };
+    let sleep = |us: u16, out: &mut Vec<u8>| {
+        out.push(0x74);
+        out.extend_from_slice(&us.to_le_bytes());
+    };
+    let seq = |base: u32, values: &[u32], out: &mut Vec<u8>| {
+        out.push(0x58);
+        out.extend_from_slice(&base.to_le_bytes());
+        out.push(values.len() as u8);
+        for v in values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    zm(FUSECTRL, 0x0400_0000, &mut out);
+    zm(FUSECTRL, 0x0400_0003, &mut out);
+    sleep(5000, &mut out);
+    zm(FUSECTRL, 0x0000_0000, &mut out);
+    sleep(5000, &mut out);
+    zm(EN_SW_OVERRIDE, 1, &mut out);
+    // Contiguous pairs: 0x21350/0x21354, 0x2122c/0x21230, 0x21690/0x21694.
+    seq(OPT_GPC_DISABLE, &[w.opt_gpc_disable, w.opt_tpc_disable], &mut out);
+    seq(OPT_GPC_DISABLE_CP, &[w.opt_gpc_disable_cp, w.opt_tpc_disable_cp], &mut out);
+    seq(OPT_PES_DISABLE, &[w.opt_pes_disable, w.opt_pes_disable_cp], &mut out);
+    if let Some(v) = w.opt_nvenc_disable {
+        zm(OPT_NVENC_DISABLE, v, &mut out);
+    }
+    let (first, first_values) = if skip_jtagkey_shadow {
+        (&UNLOCK_SHADOWS[1..4], &shadows[1..4])
+    } else {
+        (&UNLOCK_SHADOWS[..4], &shadows[..4])
+    };
+    for (a, v) in first.iter().zip(first_values.iter()) {
+        zm(*a, *v, &mut out);
+    }
+    seq(UNLOCK_SHADOWS[4], &shadows[4..], &mut out);
+    out
+}
+
+/// GP104 default wrapper (all eight shadows written).
+pub fn unlock_payload_bytes_gpc_release(
+    shadows: &[u32; 8],
+    w: &GpcReleaseValues,
+) -> Vec<u8> {
+    unlock_payload_bytes_gpc_release_with_shadow_policy(shadows, w, false)
+}
+
+/// PR #674 two-pass XVE SW_RESET — pass 1 payload: Row 0/1 zero-sense,
+/// `EN_SW_OVERRIDE=1`, the NVENC release value, and the stock Row 0/1
+/// shadow restore. No GPC/TPC/PES writes (pass 2 applies those after the
+/// preserving SW_RESET); `OPT_TPC_DISABLE` stays at stock until pass 2.
+/// Compact shadows keep this at 109 B on GP104/P4000 (100 B on GP100 with
+/// the read-only 0x211f8 shadow omitted), fitting the 100+31 B padding
+/// budget (123 B after CALL/DONE seams).
+pub fn unlock_payload_bytes_two_pass_stage1(
+    shadows: &[u32; 8],
+    opt_nvenc_disable: u32,
+    skip_jtagkey_shadow: bool,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(112);
+    let zm = |reg: u32, val: u32, out: &mut Vec<u8>| {
+        out.push(0x7A);
+        out.extend_from_slice(&reg.to_le_bytes());
+        out.extend_from_slice(&val.to_le_bytes());
+    };
+    let sleep = |us: u16, out: &mut Vec<u8>| {
+        out.push(0x74);
+        out.extend_from_slice(&us.to_le_bytes());
+    };
+    zm(FUSECTRL, 0x0400_0000, &mut out);
+    zm(FUSECTRL, 0x0400_0003, &mut out);
+    sleep(5000, &mut out);
+    zm(FUSECTRL, 0x0000_0000, &mut out);
+    sleep(5000, &mut out);
+    zm(EN_SW_OVERRIDE, 1, &mut out);
+    zm(OPT_NVENC_DISABLE, opt_nvenc_disable, &mut out);
+    let (first, first_values) = if skip_jtagkey_shadow {
+        (&UNLOCK_SHADOWS[1..4], &shadows[1..4])
+    } else {
+        (&UNLOCK_SHADOWS[..4], &shadows[..4])
+    };
+    for (a, v) in first.iter().zip(first_values.iter()) {
+        zm(*a, *v, &mut out);
+    }
+    out.push(0x58);
+    out.extend_from_slice(&UNLOCK_SHADOWS[4].to_le_bytes());
+    out.push(4);
+    for v in &shadows[4..] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// PR #674 two-pass XVE SW_RESET — pass 2 payload (NO zero-sense): pass 1
+/// already cleared the Row 0/1 gate and restored the shadows; SW_RESET
+/// preserves `EN_SW_OVERRIDE`, the target OPT values and all eight shadows.
+/// This payload only writes `EN_SW_OVERRIDE=1` plus the final
+/// GPC/TPC/PES/CP/NVENC values (three 0x58 pairs for surfaces, or a plain
+/// `OPT_TPC_DISABLE` write on GP102/GP106), at most 60 B.
+pub fn unlock_payload_bytes_two_pass_stage2(
+    opt_tpc_disable: u32,
+    gpc_release: Option<&GpcReleaseValues>,
+    opt_nvenc_disable: Option<u32>,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    let zm = |reg: u32, val: u32, out: &mut Vec<u8>| {
+        out.push(0x7A);
+        out.extend_from_slice(&reg.to_le_bytes());
+        out.extend_from_slice(&val.to_le_bytes());
+    };
+    let seq = |base: u32, values: &[u32], out: &mut Vec<u8>| {
+        out.push(0x58);
+        out.extend_from_slice(&base.to_le_bytes());
+        out.push(values.len() as u8);
+        for v in values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    zm(EN_SW_OVERRIDE, 1, &mut out);
+    if let Some(w) = gpc_release {
+        // Contiguous pairs: 0x21350/0x21354, 0x2122c/0x21230, 0x21690/0x21694.
+        seq(OPT_GPC_DISABLE, &[w.opt_gpc_disable, opt_tpc_disable], &mut out);
+        seq(OPT_GPC_DISABLE_CP, &[w.opt_gpc_disable_cp, w.opt_tpc_disable_cp], &mut out);
+        seq(OPT_PES_DISABLE, &[w.opt_pes_disable, w.opt_pes_disable_cp], &mut out);
+        if let Some(v) = opt_nvenc_disable.or(w.opt_nvenc_disable) {
+            zm(OPT_NVENC_DISABLE, v, &mut out);
+        }
+    } else {
+        zm(OPT_TPC_DISABLE, opt_tpc_disable, &mut out);
+        if let Some(v) = opt_nvenc_disable {
+            zm(OPT_NVENC_DISABLE, v, &mut out);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Generic BIP3 payload builder (falcgen bip3-gen)
+// ---------------------------------------------------------------------------
+
+/// A generic Pascal/Maxwell BIP3 DEVINIT payload request. The payload is a
+/// concatenation of BIP3 register-write instructions:
+///
+/// 1. optional Row 0/1 zero-sense preamble (3x FUSECTRL + two 5 ms waits),
+/// 2. optional `EN_SW_OVERRIDE=1`,
+/// 3. arbitrary `(register_offset, value)` writes in caller order,
+/// 4. optional stock restore of the eight Row 0/1 shadows (skipping caller
+///    listed addresses such as GP100's read-only `0x211f8`).
+///
+/// Consecutive ascending addresses are compacted into one `0x58` sequence
+/// when `compact` is true (same semantics, fewer bytes); pass `compact=false`
+/// for one `0x7A ZM_REG` per write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bip3PayloadSpec {
+    pub zero_sense: bool,
+    pub en_sw: bool,
+    pub writes: Vec<(u32, u32)>,
+    pub shadows: Option<[u32; 8]>,
+    pub skip_shadow_addrs: Vec<u32>,
+    pub compact: bool,
+    /// Maximum values per `0x58` sequence (2..=255, default 255). Lower this
+    /// when a ROM's free `0x71` runs are too small for one long sequence
+    /// instruction (a sequence cannot cross a CALL/DONE seam).
+    pub max_seq_values: u8,
+}
+
+impl Default for Bip3PayloadSpec {
+    fn default() -> Self {
+        Self {
+            zero_sense: false,
+            en_sw: false,
+            writes: Vec::new(),
+            shadows: None,
+            skip_shadow_addrs: Vec::new(),
+            compact: true,
+            max_seq_values: 255,
+        }
+    }
+}
+
+/// Hard safety gates shared by every generated BIP3 write:
+/// - FUSECTRL accepts only the three whitelisted literals (CMD_WRITE=2 burns
+///   OTP and is refused);
+/// - FUSEADDR/FUSEWDATA/FUSETIME_* are never emitted;
+/// - flag-mangled high address bits that can resolve into the NV_FUSE block
+///   are refused (mirrors the walker's fuse_gate normalization).
+///
+/// Other register offsets are allowed verbatim: `bip3-gen` is a research
+/// payload generator, so arbitrary offsets can be expressed. NV_FUSE offsets
+/// outside the known unlock allowlist are allowed here but reported by the
+/// CLI as research-only (the ssdiag/diag-unlock replay gate remains strict).
+fn validate_payload_write(addr: u32, val: u32) -> Result<(), Bip3Error> {
+    let base = addr & !0x0000_0003;
+    let core = base & 0x1FFF_FFFF;
+    let flagged = base & 0xE000_0000 != 0;
+    if flagged {
+        if core <= NV_FUSE_END && core.saturating_add(0x8000) > NV_FUSE_BASE {
+            return Err(Bip3Error(format!(
+                "write {addr:#010x} (core {core:#010x}) is flag-mangled and can resolve into \
+                 the NV_FUSE block - refusing"
+            )));
+        }
+        return Ok(());
+    }
+    if core == FUSECTRL {
+        if !FUSECTRL_VALUES.contains(&val) {
+            return Err(Bip3Error(format!(
+                "FUSECTRL write {val:#010x} is outside the whitelist \
+                 0x04000000/0x04000003/0x00000000 (CMD_WRITE=2 burns OTP) - refusing"
+            )));
+        }
+        return Ok(());
+    }
+    if FUSECTRL_FORBIDDEN.contains(&core) {
+        return Err(Bip3Error(format!(
+            "write {addr:#010x} targets forbidden OTP register {core:#010x} \
+             (FUSEADDR/FUSEWDATA/FUSETIME_*) - refusing"
+        )));
+    }
+    Ok(())
+}
+
+fn bip3_push_zm(out: &mut Vec<u8>, reg: u32, val: u32) {
+    out.push(0x7A);
+    out.extend_from_slice(&reg.to_le_bytes());
+    out.extend_from_slice(&val.to_le_bytes());
+}
+
+fn bip3_push_seq(out: &mut Vec<u8>, base: u32, values: &[u32]) {
+    out.push(0x58);
+    out.extend_from_slice(&base.to_le_bytes());
+    out.push(values.len() as u8);
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn bip3_emit_writes(out: &mut Vec<u8>, writes: &[(u32, u32)], compact: bool, max_seq: usize) {
+    let mut i = 0usize;
+    while i < writes.len() {
+        if compact {
+            let mut run = 1usize;
+            while i + run < writes.len() && run < max_seq {
+                if writes[i + run - 1].0.checked_add(4) == Some(writes[i + run].0) {
+                    run += 1;
+                } else {
+                    break;
+                }
+            }
+            if run >= 2 {
+                let vals: Vec<u32> = writes[i..i + run].iter().map(|(_, v)| *v).collect();
+                bip3_push_seq(out, writes[i].0, &vals);
+                i += run;
+                continue;
+            }
+        }
+        bip3_push_zm(out, writes[i].0, writes[i].1);
+        i += 1;
+    }
+}
+
+/// Build a generic BIP3 payload from `spec`. Every arbitrary write and every
+/// shadow restore is validated by `validate_payload_write` before emitting
+/// any bytes. Returns the raw instruction stream (no trailing `0x71 DONE`;
+/// the ROM patcher adds its CALL/DONE seams, matching the existing unlock
+/// payload builders).
+pub fn build_bip3_payload(spec: &Bip3PayloadSpec) -> Result<Vec<u8>, Bip3Error> {
+    if let Some(_sh) = &spec.shadows {
+        for a in &spec.skip_shadow_addrs {
+            if !UNLOCK_SHADOWS.contains(a) {
+                return Err(Bip3Error(format!(
+                    "skip_shadow {a:#010x} is not one of the eight Row 0/1 shadows"
+                )));
+            }
+        }
+    } else if !spec.skip_shadow_addrs.is_empty() {
+        return Err(Bip3Error(
+            "skip_shadow requires --shadows <8 values>".to_string(),
+        ));
+    }
+    if spec.writes.is_empty() && spec.shadows.is_none() && !spec.zero_sense {
+        return Err(Bip3Error(
+            "payload has no writes: pass --writes and/or --shadows (or --zero-sense)".to_string(),
+        ));
+    }
+    if !(2..=255).contains(&spec.max_seq_values) {
+        return Err(Bip3Error(format!(
+            "max_seq_values must be 2..=255 (got {})",
+            spec.max_seq_values
+        )));
+    }
+    if spec.shadows.is_some() {
+        for (addr, _) in &spec.writes {
+            let base = addr & !0x0000_0003;
+            if UNLOCK_SHADOWS.contains(&base) && !spec.skip_shadow_addrs.contains(&base) {
+                return Err(Bip3Error(format!(
+                    "write {addr:#010x} collides with the stock shadow restore; \
+                     pass --skip-shadow {base:#010x} to keep the caller value"
+                )));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if spec.zero_sense {
+        bip3_push_zm(&mut out, FUSECTRL, 0x0400_0000);
+        bip3_push_zm(&mut out, FUSECTRL, 0x0400_0003);
+        out.extend_from_slice(&[0x74, 0x88, 0x13]); // 5000 us little-endian (0x1388)
+        bip3_push_zm(&mut out, FUSECTRL, 0x0000_0000);
+        out.extend_from_slice(&[0x74, 0x88, 0x13]);
+    }
+    if spec.en_sw {
+        bip3_push_zm(&mut out, EN_SW_OVERRIDE, 1);
+    }
+    let mut writes = spec.writes.clone();
+    if let Some(shadows) = spec.shadows {
+        for (i, addr) in UNLOCK_SHADOWS.iter().enumerate() {
+            if spec.skip_shadow_addrs.contains(addr) {
+                continue;
+            }
+            writes.push((*addr, shadows[i]));
+        }
+    }
+    for (addr, val) in &writes {
+        validate_payload_write(*addr, *val)?;
+    }
+    bip3_emit_writes(&mut out, &writes, spec.compact, spec.max_seq_values as usize);
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Free 0x71 padding fitting (mirrors the ssdiag ROM patcher placement)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct PayloadFit {
+    pub entry: usize,
+    /// Provably free 0x71 runs, largest first (same order as the patcher).
+    pub runs: Vec<(usize, usize)>,
+    /// (rom offset, payload offset, length) per CALL/DONE seam chunk.
+    pub placements: Vec<(usize, usize, usize)>,
+    /// Raw free bytes across all runs (before the 4-byte seam per chunk).
+    pub free_bytes: usize,
+}
+
+impl PayloadFit {
+    /// Upper bound on payload bytes the runs can hold (4 seam bytes per run).
+    pub fn usable_bytes(&self) -> usize {
+        self.runs
+            .iter()
+            .map(|(s, e)| e.saturating_sub(*s).saturating_sub(4))
+            .sum()
+    }
+
+    pub fn chunks(&self) -> usize {
+        self.placements.len()
+    }
+}
+
+/// Measure whether `payload` fits into the free `0x71` padding of a
+/// Pascal/Maxwell VBIOS using the same placement rules as the ssdiag ROM
+/// patcher: walk the main BIT 'I' script plus every other script-table entry,
+/// scan provably-free 0x71 runs (>= 8 B), reserve 4 bytes per run for the
+/// CALL+DONE seam, and split only on BIP3 instruction boundaries. This is an
+/// offline capacity check only; it does not patch or write anything.
+pub fn fit_payload_in_rom(
+    rom: &[u8],
+    entry: Option<usize>,
+    ram_group_count: usize,
+    payload: &[u8],
+) -> Result<PayloadFit, Bip3Error> {
+    let structs = devinit_structs(rom)
+        .ok_or_else(|| Bip3Error("no BIT 'I' (devinit) token or empty script table".into()))?;
+    let entry = entry.unwrap_or(structs.scripts[0]);
+    let main = walk(rom, entry, ram_group_count)?;
+    let mut spans: Vec<(usize, usize)> = main
+        .steps
+        .values()
+        .map(|s| (s.off, s.off + s.size))
+        .collect();
+    let mut targets = main.targets.clone();
+    for &s in &structs.scripts {
+        if s == entry {
+            continue;
+        }
+        let sub = walk(rom, s, ram_group_count)?;
+        spans.extend(sub.steps.values().map(|st| (st.off, st.off + st.size)));
+        targets.extend(sub.targets.iter().copied());
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (s, e) in spans {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    let covered = |off: usize| -> bool {
+        let idx = merged.partition_point(|&(s, _)| s <= off);
+        idx > 0 && off < merged[idx - 1].1
+    };
+    let max_off = main
+        .steps
+        .values()
+        .map(|s| s.off + s.size)
+        .max()
+        .unwrap_or(0);
+    let hi = rom.len().min(max_off + 0x200);
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut i = entry;
+    while i < hi {
+        if rom[i] == 0x71 && !covered(i) && !targets.contains(&i) {
+            let mut j = i;
+            while j < hi && rom[j] == 0x71 && !covered(j) && !targets.contains(&j) {
+                j += 1;
+            }
+            if j - i >= 8 {
+                runs.push((i, j));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    runs.sort_by_key(|r| std::cmp::Reverse(r.1 - r.0));
+    let free_bytes = runs.iter().map(|(s, e)| e - s).sum();
+
+    let mut boundaries: Vec<usize> = Vec::new();
+    let mut boff = 0usize;
+    while boff < payload.len() {
+        let st = decode_step(payload, boff, 1)
+            .map_err(|e| Bip3Error(format!("payload decode at {boff:#x}: {e}")))?;
+        if !matches!(st.kind, Kind::Write | Kind::Rmw | Kind::Delay) {
+            return Err(Bip3Error(format!(
+                "payload instruction {} at {boff:#x} is not a write/delay; cannot split",
+                st.name
+            )));
+        }
+        boff += st.size;
+        boundaries.push(boff);
+    }
+    let mut placements: Vec<(usize, usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    for (start, end) in &runs {
+        if pos >= payload.len() {
+            break;
+        }
+        let capacity = (end - start).saturating_sub(4);
+        let limit = (pos + capacity).min(payload.len());
+        let take_end = boundaries
+            .iter()
+            .copied()
+            .filter(|&b| b > pos && b <= limit)
+            .max();
+        let Some(take_end) = take_end else { continue };
+        placements.push((*start, pos, take_end - pos));
+        pos = take_end;
+    }
+    if pos < payload.len() {
+        let caps: Vec<String> = runs
+            .iter()
+            .map(|(s, e)| format!("{s:#x}..{e:#x} ({} B)", e - s))
+            .collect();
+        return Err(Bip3Error(format!(
+            "not enough free padding for the {}-byte payload (placed {pos}; \
+             provably free 0x71 runs: {})",
+            payload.len(),
+            if caps.is_empty() {
+                "none".to_string()
+            } else {
+                caps.join(", ")
+            }
+        )));
+    }
+    for (start, _, _) in &placements {
+        if *start > 0xFFFF {
+            return Err(Bip3Error(format!(
+                "patch address {start:#x} exceeds the 16-bit BIP3 CALL/JUMP target range"
+            )));
+        }
+    }
+    Ok(PayloadFit {
+        entry,
+        runs,
+        placements,
+        free_bytes,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1297,6 +1846,175 @@ mod tests {
         assert_eq!(writes.len(), 14); // 0x58 expands to four shadow writes
         assert!(writes.iter().any(|w| w.1 == OPT_NVENC_DISABLE && w.2 == Some(0)));
         assert!(fuse_gate(&writes).is_empty(), "nvenc payload must pass the fuse gate");
+    }
+
+    #[test]
+    fn fuse_gate_accepts_gp104_gpc_surface_and_refuses_unlisted_neighbour() {
+        let good = vec![
+            ("ZM_REG_SEQUENCE", OPT_GPC_DISABLE, Some(0), false),
+            ("ZM_REG_SEQUENCE", OPT_TPC_DISABLE, Some(0), false),
+            ("ZM_REG_SEQUENCE", OPT_GPC_DISABLE_CP, Some(0), false),
+            ("ZM_REG_SEQUENCE", OPT_TPC_DISABLE_CP, Some(0), false),
+            ("ZM_REG_SEQUENCE", OPT_PES_DISABLE, Some(0), false),
+            ("ZM_REG_SEQUENCE", OPT_PES_DISABLE_CP, Some(0), false),
+        ];
+        assert!(fuse_gate(&good).is_empty(), "violations: {:?}", fuse_gate(&good));
+        // 0x58 sequence starting at an allowed register and crossing into the
+        // neighboring read-only DEFECTIVE register must be refused on the
+        // second address (OPT_PES_DISABLE_CP -> OPT_PES_DEFECTIVE).
+        let body = {
+            let mut v = vec![0x58];
+            v.extend_from_slice(&OPT_PES_DISABLE_CP.to_le_bytes());
+            v.push(2);
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v
+        };
+        let mut rom = vec![0x71u8; 0x10];
+        rom.extend_from_slice(&body);
+        rom.push(0x71);
+        let rep = walk(&rom, 0x10, 1).unwrap();
+        assert!(fuse_gate(&rep.writes).iter().any(|s| s.contains("0x00021698")));
+        // defective registers are read-only / never written by the payload.
+        assert!(!fuse_gate(&[("ZM_REG", OPT_GPC_DEFECTIVE, Some(0), false)]).is_empty());
+        assert!(!fuse_gate(&[("ZM_REG", OPT_PES_DEFECTIVE, Some(0), false)]).is_empty());
+    }
+
+    #[test]
+    fn payload_gpc_release_pairs_and_capacity() {
+        let shadows = [1u32, 1, 4, 1, 1, 1, 1, 1];
+        let w = GpcReleaseValues {
+            opt_gpc_disable: 0,
+            opt_tpc_disable: 0,
+            opt_gpc_disable_cp: 0,
+            opt_tpc_disable_cp: 0,
+            opt_pes_disable: 0,
+            opt_pes_disable_cp: 0,
+            opt_nvenc_disable: None,
+        };
+        let p = unlock_payload_bytes_gpc_release(&shadows, &w);
+        // 33 FUSECTRL/sleep + 9 EN_SW + 3*14 pairs + 58 compact shadows = 142
+        assert_eq!(p.len(), 142);
+        // The three pair sequences start at the documented contiguous bases.
+        let mut off = 0usize;
+        let mut seqs = Vec::new();
+        let mut writes = Vec::new();
+        while off < p.len() {
+            let st = decode_step(&p, off, 1).unwrap();
+            assert!(matches!(st.kind, Kind::Write | Kind::Delay), "unexpected {}", st.name);
+            if st.op == 0x58 {
+                seqs.push((st.reg.unwrap(), st.values.clone(), st.size));
+            }
+            if matches!(st.kind, Kind::Write) {
+                if st.op == 0x58 {
+                    for (i, v) in st.values.iter().enumerate() {
+                        writes.push((st.name, st.reg.unwrap() + 4 * i as u32, Some(*v), false));
+                    }
+                } else {
+                    writes.push((st.name, st.reg.unwrap(), st.data, false));
+                }
+            }
+            off += st.size;
+        }
+        assert_eq!(off, p.len(), "payload must end on an instruction boundary");
+        assert_eq!(
+            seqs.iter().map(|(r, v, s)| (*r, v.len(), *s)).collect::<Vec<_>>(),
+            vec![
+                (OPT_GPC_DISABLE, 2, 14),
+                (OPT_GPC_DISABLE_CP, 2, 14),
+                (OPT_PES_DISABLE, 2, 14),
+                (UNLOCK_SHADOWS[4], 4, 22),
+            ]
+        );
+        assert!(fuse_gate(&writes).is_empty(), "violations: {:?}", fuse_gate(&writes));
+        // NVENC adds one 9-byte ZM_REG write: 151 B (needs 3 chunks on GP104).
+        let w_nv = GpcReleaseValues { opt_nvenc_disable: Some(0), ..w };
+        let p_nv = unlock_payload_bytes_gpc_release(&shadows, &w_nv);
+        assert_eq!(p_nv.len(), 151);
+        // Non-zero planned values are carried verbatim through the pairs.
+        let w_val = GpcReleaseValues {
+            opt_gpc_disable: 0x1,
+            opt_tpc_disable: 0x1f,
+            opt_gpc_disable_cp: 0x1,
+            opt_tpc_disable_cp: 0x1f,
+            opt_pes_disable: 0x7,
+            opt_pes_disable_cp: 0x7,
+            opt_nvenc_disable: None,
+        };
+        let pv = unlock_payload_bytes_gpc_release(&shadows, &w_val);
+        let mut rom = vec![0x71u8; 0x10];
+        rom.extend_from_slice(&pv);
+        rom.push(0x71);
+        let rep = walk(&rom, 0x10, 1).unwrap();
+        for (addr, val) in [
+            (OPT_GPC_DISABLE, 0x1),
+            (OPT_TPC_DISABLE, 0x1f),
+            (OPT_GPC_DISABLE_CP, 0x1),
+            (OPT_TPC_DISABLE_CP, 0x1f),
+            (OPT_PES_DISABLE, 0x7),
+            (OPT_PES_DISABLE_CP, 0x7),
+        ] {
+            assert!(rep.writes.iter().any(|(_, a, v, _)| *a == addr && *v == Some(val)),
+                    "missing write {addr:#x}={val:#x}");
+        }
+        assert!(fuse_gate(&rep.writes).is_empty());
+        // GP100 policy: read-only 0x211f8 shadow write omitted -> 133 B
+        // (142 B with NVENC), and the omit is visible in the walk.
+        let p_gp100 =
+            unlock_payload_bytes_gpc_release_with_shadow_policy(&shadows, &w_val, true);
+        assert_eq!(p_gp100.len(), 133);
+        let w_gp100_nv = GpcReleaseValues { opt_nvenc_disable: Some(0), ..w_val };
+        let p_gp100_nv = unlock_payload_bytes_gpc_release_with_shadow_policy(
+            &shadows, &w_gp100_nv, true,
+        );
+        assert_eq!(p_gp100_nv.len(), 142);
+        let mut rom100 = vec![0x71u8; 0x10];
+        rom100.extend_from_slice(&p_gp100);
+        rom100.push(0x71);
+        let rep100 = walk(&rom100, 0x10, 1).unwrap();
+        assert!(rep100.writes.iter().all(|(_, a, _, _)| *a != UNLOCK_SHADOWS[0]));
+        assert!(rep100.writes.iter().any(|(_, a, v, _)| *a == UNLOCK_SHADOWS[1] && *v == Some(1)));
+        assert!(fuse_gate(&rep100.writes).is_empty());
+    }
+
+    #[test]
+    fn payload_two_pass_stage1_stage2_sizes_and_writes() {
+        let shadows = [1u32, 1, 4, 1, 1, 1, 1, 1];
+        let p1 = unlock_payload_bytes_two_pass_stage1(&shadows, 0, false);
+        // 33 zero-sense + 9 EN_SW + 9 NVENC + 36 head shadows + 22 compact = 109
+        assert_eq!(p1.len(), 109);
+        assert!(p1.len() <= 123, "must fit P4000 100+31 B slots after seams");
+        let p1_gp100 = unlock_payload_bytes_two_pass_stage1(&shadows, 0, true);
+        assert_eq!(p1_gp100.len(), 100);
+        let w = GpcReleaseValues {
+            opt_gpc_disable: 0,
+            opt_tpc_disable: 0,
+            opt_gpc_disable_cp: 0,
+            opt_tpc_disable_cp: 0,
+            opt_pes_disable: 0,
+            opt_pes_disable_cp: 0,
+            opt_nvenc_disable: Some(0),
+        };
+        let p2 = unlock_payload_bytes_two_pass_stage2(0, Some(&w), Some(0));
+        // 9 EN_SW + 14*3 pairs + 9 NVENC = 60
+        assert_eq!(p2.len(), 60);
+        assert!(p2.len() <= 100, "pass 2 must fit one P4000 100 B slot");
+        let p2_nosurface = unlock_payload_bytes_two_pass_stage2(0, None, Some(0));
+        assert_eq!(p2_nosurface.len(), 27);
+        for (label, payload) in [("p1", &p1), ("p1_gp100", &p1_gp100), ("p2", &p2), ("p2_nosurface", &p2_nosurface)] {
+            let mut rom = vec![0x71u8; 0x10];
+            rom.extend_from_slice(payload);
+            rom.push(0x71);
+            let rep = walk(&rom, 0x10, 1).unwrap();
+            assert!(fuse_gate(&rep.writes).is_empty(), "{label}: {:?}", fuse_gate(&rep.writes));
+        }
+        // Pass 2 must not contain any zero-sense or shadow writes.
+        let mut rom = vec![0x71u8; 0x10];
+        rom.extend_from_slice(&p2);
+        rom.push(0x71);
+        let rep = walk(&rom, 0x10, 1).unwrap();
+        assert!(rep.writes.iter().all(|(_, a, _, _)| *a != FUSECTRL
+            && !UNLOCK_SHADOWS.contains(a)));
     }
 
     #[test]
@@ -1539,5 +2257,350 @@ mod tests {
         let mut short = vec![0u8; 0x208];
         short[0x200..0x206].copy_from_slice(&[0xFF, 0xB8, b'B', b'I', b'T', 0]);
         assert!(bit_tokens(&short).is_empty());
+    }
+
+    #[test]
+    fn generic_payload_reproduces_fixed_builders() {
+        let shadows = [1u32, 1, 4, 1, 1, 1, 1, 1];
+        // Legacy payload: no compaction, one OPT_TPC write + eight shadows.
+        let legacy = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: vec![(OPT_TPC_DISABLE, 0)],
+            shadows: Some(shadows),
+            compact: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(legacy, unlock_payload_bytes_with_opt(&shadows, 0));
+        assert_eq!(legacy.len(), 123);
+
+        let legacy_compact = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: vec![(OPT_TPC_DISABLE, 0)],
+            shadows: Some(shadows),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(legacy_compact.len(), 109);
+        assert!(legacy_compact.len() < legacy.len());
+
+        // NVENC payload: two non-contiguous OPT writes; last four shadows compact.
+        let nvenc = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: vec![(OPT_TPC_DISABLE, 0), (OPT_NVENC_DISABLE, 0)],
+            shadows: Some(shadows),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(nvenc, unlock_payload_bytes_full(&shadows, 0, Some(0)));
+        assert_eq!(nvenc.len(), 118);
+
+        // GP104 whole-GPC surface payload (142 B without NVENC / 151 B with).
+        let gpc_writes = vec![
+            (OPT_GPC_DISABLE, 0),
+            (OPT_TPC_DISABLE, 0),
+            (OPT_GPC_DISABLE_CP, 0),
+            (OPT_TPC_DISABLE_CP, 0),
+            (OPT_PES_DISABLE, 0),
+            (OPT_PES_DISABLE_CP, 0),
+        ];
+        let w = GpcReleaseValues {
+            opt_gpc_disable: 0,
+            opt_tpc_disable: 0,
+            opt_gpc_disable_cp: 0,
+            opt_tpc_disable_cp: 0,
+            opt_pes_disable: 0,
+            opt_pes_disable_cp: 0,
+            opt_nvenc_disable: None,
+        };
+        let gpc = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: gpc_writes.clone(),
+            shadows: Some(shadows),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(gpc, unlock_payload_bytes_gpc_release(&shadows, &w));
+        assert_eq!(gpc.len(), 142);
+        let mut gpc_nv_writes = gpc_writes.clone();
+        gpc_nv_writes.push((OPT_NVENC_DISABLE, 0));
+        let gpc_nv = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: gpc_nv_writes,
+            shadows: Some(shadows),
+            ..Default::default()
+        })
+        .unwrap();
+        let w_nv = GpcReleaseValues { opt_nvenc_disable: Some(0), ..w };
+        assert_eq!(gpc_nv, unlock_payload_bytes_gpc_release(&shadows, &w_nv));
+        assert_eq!(gpc_nv.len(), 151);
+
+        // PR #674 two-pass: stage 1 (GP104 109 B / GP100 100 B) and stage 2 (60 B).
+        let stage1 = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: vec![(OPT_NVENC_DISABLE, 0)],
+            shadows: Some(shadows),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(stage1, unlock_payload_bytes_two_pass_stage1(&shadows, 0, false));
+        let stage1_gp100 = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: vec![(OPT_NVENC_DISABLE, 0)],
+            shadows: Some(shadows),
+            skip_shadow_addrs: vec![UNLOCK_SHADOWS[0]],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            stage1_gp100,
+            unlock_payload_bytes_two_pass_stage1(&shadows, 0, true)
+        );
+        let mut stage2_writes = gpc_writes.clone();
+        stage2_writes.push((OPT_NVENC_DISABLE, 0));
+        let stage2 = build_bip3_payload(&Bip3PayloadSpec {
+            en_sw: true,
+            writes: stage2_writes,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            stage2,
+            unlock_payload_bytes_two_pass_stage2(0, Some(&w_nv), Some(0))
+        );
+        assert_eq!(stage2.len(), 60);
+    }
+
+    #[test]
+    fn generic_payload_arbitrary_writes_and_sequence_limit() {
+        // 300 contiguous writes: two 0x58 sequences (255 + 45, count is u8).
+        let writes: Vec<(u32, u32)> = (0..300u32)
+            .map(|i| (0x0010_0000 + 4 * i, 0xA000_0000 + i))
+            .collect();
+        let p = build_bip3_payload(&Bip3PayloadSpec {
+            writes: writes.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut off = 0usize;
+        let mut got = Vec::new();
+        let mut ops = Vec::new();
+        while off < p.len() {
+            let st = decode_step(&p, off, 1).unwrap();
+            ops.push((st.op, st.values.len()));
+            if st.op == 0x58 {
+                for (i, v) in st.values.iter().enumerate() {
+                    got.push((st.reg.unwrap() + 4 * i as u32, *v));
+                }
+            } else if st.op == 0x7A {
+                got.push((st.reg.unwrap(), st.data.unwrap()));
+            } else {
+                panic!("unexpected opcode {:#x}", st.op);
+            }
+            off += st.size;
+        }
+        assert_eq!(off, p.len());
+        assert_eq!(ops, vec![(0x58, 255), (0x58, 45)]);
+        assert_eq!(got, writes);
+
+        // --seq-max caps each sequence instruction (useful for small ROM slots).
+        let p = build_bip3_payload(&Bip3PayloadSpec {
+            writes: (0..6u32).map(|i| (0x0010_0000 + 4 * i, i)).collect(),
+            max_seq_values: 3,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut off = 0usize;
+        let mut ops = Vec::new();
+        while off < p.len() {
+            let st = decode_step(&p, off, 1).unwrap();
+            ops.push((st.op, st.values.len(), st.size));
+            off += st.size;
+        }
+        assert_eq!(ops, vec![(0x58, 3, 18), (0x58, 3, 18)]);
+        assert!(build_bip3_payload(&Bip3PayloadSpec {
+            writes: vec![(0x10, 0)],
+            max_seq_values: 1,
+            ..Default::default()
+        })
+        .is_err());
+
+        // Non-contiguous writes preserve caller order as ZM_REG instructions.
+        let p = build_bip3_payload(&Bip3PayloadSpec {
+            writes: vec![(0x0010_0000, 1), (0x0000_0010, 2), (0x0010_0004, 3)],
+            ..Default::default()
+        })
+        .unwrap();
+        let mut off = 0usize;
+        let mut got = Vec::new();
+        while off < p.len() {
+            let st = decode_step(&p, off, 1).unwrap();
+            assert_eq!(st.op, 0x7A);
+            got.push((st.reg.unwrap(), st.data.unwrap()));
+            off += st.size;
+        }
+        assert_eq!(
+            got,
+            vec![(0x0010_0000, 1), (0x0000_0010, 2), (0x0010_0004, 3)]
+        );
+
+        // Arbitrary offsets outside the known unlock allowlist are accepted
+        // (research payload generation); OTP programming paths stay refused.
+        let p = build_bip3_payload(&Bip3PayloadSpec {
+            writes: vec![
+                (0x0098_0000, 0xDEAD_BEEF),
+                (0x0002_1500, 1), // NV_FUSE block, not on the unlock allowlist
+                (0x8000_1000, 2), // display-head flag, not NV_FUSE core
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(p.len(), 27);
+    }
+
+    #[test]
+    fn generic_payload_refuses_otp_and_shadow_collisions() {
+        for bad in [
+            (FUSECTRL, 0x0400_0002),
+            (FUSECTRL, 0x0400_0001),
+            (0x0002_1004, 0), // FUSEADDR
+            (0x0002_100C, 1), // FUSEWDATA
+            (0x0002_1010, 1), // FUSETIME_RD1
+            (0x0002_1018, 1), // FUSETIME_PGM1
+            (0x8002_1000, 0x0400_0002),
+        ] {
+            let err = build_bip3_payload(&Bip3PayloadSpec {
+                writes: vec![bad],
+                ..Default::default()
+            })
+            .unwrap_err();
+            assert!(!err.0.is_empty());
+        }
+        // Valid FUSECTRL literals still pass.
+        for good in FUSECTRL_VALUES {
+            assert!(build_bip3_payload(&Bip3PayloadSpec {
+                writes: vec![(FUSECTRL, good)],
+                ..Default::default()
+            })
+            .is_ok());
+        }
+        let shadows = [1u32; 8];
+        // Writing a shadow manually while --shadows restore is active must be
+        // resolved explicitly with skip_shadow (no silent last-write surprise).
+        let err = build_bip3_payload(&Bip3PayloadSpec {
+            writes: vec![(UNLOCK_SHADOWS[2], 0)],
+            shadows: Some(shadows),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(err.0.contains("--skip-shadow"));
+        let p = build_bip3_payload(&Bip3PayloadSpec {
+            writes: vec![(UNLOCK_SHADOWS[2], 0)],
+            shadows: Some(shadows),
+            skip_shadow_addrs: vec![UNLOCK_SHADOWS[2]],
+            ..Default::default()
+        })
+        .unwrap();
+        let mut rom = vec![0x71u8; 0x10];
+        rom.extend_from_slice(&p);
+        rom.push(0x71);
+        let rep = walk(&rom, 0x10, 1).unwrap();
+        assert!(rep
+            .writes
+            .iter()
+            .any(|(_, a, v, _)| *a == UNLOCK_SHADOWS[2] && *v == Some(0)));
+    }
+
+    fn synth_padding_rom() -> Vec<u8> {
+        // BIT 'I' token at 0x200, script table 0x310 -> script at 0x10
+        // (one ZM_REG + DONE). Two provably-free 0x71 runs: 100 B + 31 B.
+        let mut rom = vec![0u8; 0x400];
+        rom[0x10..0x19].copy_from_slice(&zm_bytes(0x0010_0C00, 1));
+        rom[0x19] = 0x71;
+        for b in &mut rom[0x20..0x84] {
+            *b = 0x71;
+        }
+        for b in &mut rom[0x90..0xAF] {
+            *b = 0x71;
+        }
+        rom[0x200..0x206].copy_from_slice(&[0xFF, 0xB8, b'B', b'I', b'T', 0]);
+        rom[0x208] = 12;
+        rom[0x209] = 6;
+        rom[0x20A] = 1;
+        rom[0x20C] = b'I';
+        rom[0x20D] = 1;
+        rom[0x20E..0x210].copy_from_slice(&0x1Cu16.to_le_bytes());
+        rom[0x210..0x212].copy_from_slice(&0x300u16.to_le_bytes());
+        let sum: u8 = rom[0x200..0x20B].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        rom[0x20B] = 0u8.wrapping_sub(sum);
+        rom[0x300..0x302].copy_from_slice(&0x310u16.to_le_bytes());
+        rom[0x310..0x312].copy_from_slice(&0x10u16.to_le_bytes());
+        rom
+    }
+
+    #[test]
+    fn fit_payload_in_rom_matches_patcher_capacity() {
+        let rom = synth_padding_rom();
+        let shadows = [1u32, 1, 4, 1, 1, 1, 1, 1];
+        let p2 = unlock_payload_bytes_two_pass_stage2(
+            0,
+            Some(&GpcReleaseValues {
+                opt_gpc_disable: 0,
+                opt_tpc_disable: 0,
+                opt_gpc_disable_cp: 0,
+                opt_tpc_disable_cp: 0,
+                opt_pes_disable: 0,
+                opt_pes_disable_cp: 0,
+                opt_nvenc_disable: Some(0),
+            }),
+            Some(0),
+        );
+        assert_eq!(p2.len(), 60);
+        let fit = fit_payload_in_rom(&rom, None, 1, &p2).unwrap();
+        assert_eq!(fit.entry, 0x10);
+        assert_eq!(fit.runs, vec![(0x20, 0x84), (0x90, 0xAF)]);
+        assert_eq!(fit.free_bytes, 100 + 31);
+        assert_eq!(fit.usable_bytes(), 123);
+        assert_eq!(fit.chunks(), 1);
+        assert_eq!(fit.placements, vec![(0x20, 0, 60)]);
+
+        // 109 B stage 1 fits as 87 B in run 1 + 22 B in run 2.
+        let p1 = build_bip3_payload(&Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: vec![(OPT_NVENC_DISABLE, 0)],
+            shadows: Some(shadows),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(p1.len(), 109);
+        let fit = fit_payload_in_rom(&rom, Some(0x10), 1, &p1).unwrap();
+        assert_eq!(fit.chunks(), 2);
+        assert_eq!(fit.placements, vec![(0x20, 0, 87), (0x90, 87, 22)]);
+
+        // 14 ZM_REG writes = 126 B > 123 usable bytes must be refused.
+        let too_big = build_bip3_payload(&Bip3PayloadSpec {
+            writes: (0..14u32).map(|i| (0x0010_0000 + 4 * i, i)).collect(),
+            ..Default::default()
+        });
+        // (14 contiguous writes compact to one 62 B sequence, so use the
+        // uncompacted form to exceed the capacity.)
+        assert!(too_big.is_ok());
+        let oversized = build_bip3_payload(&Bip3PayloadSpec {
+            compact: false,
+            writes: (0..14u32).map(|i| (0x0010_0000 + 4 * i, i)).collect(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(oversized.len(), 126);
+        let err = fit_payload_in_rom(&rom, None, 1, &oversized).unwrap_err();
+        assert!(err.0.contains("not enough free padding"));
     }
 }

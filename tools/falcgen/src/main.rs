@@ -1,5 +1,6 @@
 use falcgen::{compo, decode, isa, scan};
 use falcgen::sim::{detect_lane, family_of, SimLane};
+mod nvapi_rom;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{BufWriter, IsTerminal, Write};
@@ -169,10 +170,10 @@ fn help_text(p: &Paint) -> String {
     l("                Static analysis of decrypted booter images (see ANALYSIS).");
     l(&format!(
         "  {}",
-        p.command("bip3-dis, bip3-walk")
+        p.command("bip3-dis, bip3-walk, bip3-gen")
     ));
-    l("                Pascal/Maxwell VBIOS devinit (BIT 'I' BIP3) decoder:");
-    l("                disassemble / control-flow walk + histogram + fuse gate.");
+    l("                Pascal/Maxwell VBIOS devinit (BIT 'I' BIP3) tools:");
+    l("                disassemble / walk+fuse gate / arbitrary-write payload.");
     l("");
     l(&p.section("SYNTH - generate a payload"));
     l(&format!(
@@ -282,6 +283,30 @@ fn help_text(p: &Paint) -> String {
     l("                      terminal's extra release pass + 0x8e18 write are).");
     l(&opt("--no-imem", "Skip the static IMEM listing."));
     l(&opt("--no-dmem-dump", "Skip the full DMEM dump."));
+    l("");
+    l(&p.section("BIP3 - Pascal/Maxwell devinit (BIT 'I') tools"));
+    l("  falcgen bip3-dis <rom> [--entry 0xNN] [--ram-groups N] [--count N]");
+    l("  falcgen bip3-walk <rom> [--entry 0xNN] [--ram-groups N]");
+    l("  falcgen bip3-gen [--writes <a>=<v>,...] [--writes-file <file>]");
+    l("        [--zero-sense] [--en-sw] [--shadows <8 hex values>]");
+    l("        [--skip-shadow <addr>]... [--no-compact] [--seq-max N]");
+    l("        [--max-bytes N]");
+    l("        [--rom <vbios>|nvapi] [--gpu <index>|--gpu-bus <bus>]");
+    l("        [--entry 0xNN] [--ram-groups N] [--inspect]");
+    l("        [--out <file>] [--golden <file>]");
+    l("  Arbitrary register offsets and arbitrary write counts are accepted (no");
+    l("  fixed write-slot limit). Adjacent ascending addresses compact into 0x58");
+    l("  sequences (up to 255 values each; --seq-max lowers the cap).");
+    l("  --no-compact emits one 0x7A per write.");
+    l("  FUSECTRL allows only 0x04000000/0x04000003/0; FUSEADDR/FUSEWDATA/");
+    l("  FUSETIME_* are refused. --rom measures free 0x71 padding and checks fit.");
+    l("  --rom nvapi (alias auto) reads the live VBIOS directly through the");
+    l("  built-in NVAPI wrapper (nvapi64.dll -> NvAPI_GPU_GetVbiosImage,");
+    l("  V2 16-byte request + capacity ladder; no external tool, no temp file);");
+    l("  --gpu-bus <bus> selects the target GPU by PCI bus (preferred exact");
+    l("  selector); --gpu <index> is the 0-based fallback. With >1 NVAPI GPU");
+    l("  and no selector, --rom nvapi refuses and lists index/bus/PCI ID.");
+    l("  --pascal-unlock-clear in ssdiag likewise needs exactly one card match.");
     l("");
     l(&p.section("ANALYSIS - inspect decrypted booter images"));
     l(&format!(
@@ -396,7 +421,7 @@ fn main() -> ExitCode {
         .into_iter()
         .filter(|a| a != "--no-color")
         .collect();
-    const CMDS: [&str; 9] = ["synth", "dis", "scan", "composite", "lst-compare", "run", "sim", "bip3-dis", "bip3-walk"];
+    const CMDS: [&str; 10] = ["synth", "dis", "scan", "composite", "lst-compare", "run", "sim", "bip3-dis", "bip3-walk", "bip3-gen"];
     // The subcommand is normally the first arg; tolerate leading flags
     // (e.g. `falcgen --sec-dir <dir> sim ...`) by locating the command
     // token and passing every other arg through in order.
@@ -420,6 +445,7 @@ fn main() -> ExitCode {
         "sim" => cmd_sim(&rest),
         "bip3-dis" => cmd_bip3_dis(&rest),
         "bip3-walk" => cmd_bip3_walk(&rest),
+        "bip3-gen" => cmd_bip3_gen(&rest),
         _ => usage(),
     }
     ExitCode::SUCCESS
@@ -1887,6 +1913,535 @@ fn cmd_bip3_walk(args: &[String]) {
     }
 }
 
+fn opt_str(it: &mut std::slice::Iter<'_, String>, cmd: &str, opt: &str) -> String {
+    match it.next() {
+        Some(v) => v.clone(),
+        None => {
+            eprintln!("falcgen {cmd}: {opt} requires a value");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Read the live VBIOS image directly through the built-in NVAPI wrapper
+/// (no nvoc-cli, no subprocess, no temporary file). The bytes stay in
+/// memory for read-only padding analysis; nothing is persisted or logged
+/// beyond size/sha256.
+fn load_bip3_rom(
+    rom_arg: &str,
+    gpu_index: Option<usize>,
+    gpu_bus: Option<u32>,
+) -> Vec<u8> {
+    if rom_arg == "auto" || rom_arg == "nvapi" {
+        match nvapi_rom::read_live_vbios(gpu_index, gpu_bus) {
+            Ok(img) => {
+                let bus = img
+                    .bus_id
+                    .map(|b| format!(", bus {b:#x}"))
+                    .unwrap_or_default();
+                println!(
+                    "rom source: live NVAPI image (gpu {} of {}{}, pci {}, {} bytes at cap {}, sha256 {}; in-memory, no dump written)",
+                    img.gpu_index,
+                    img.gpu_count,
+                    bus,
+                    img.pci,
+                    img.bytes.len(),
+                    img.capacity,
+                    falcgen::synth::sha256_hex(&img.bytes)
+                );
+                img.bytes
+            }
+            Err(e) => {
+                eprintln!("falcgen bip3-gen: direct NVAPI VBIOS extraction failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        read_file(rom_arg.to_string())
+    }
+}
+
+fn parse_hex_cli(raw: &str, what: &str) -> u32 {
+    let t = raw.trim();
+    let digits = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        eprintln!("falcgen bip3-gen: invalid hex {what} {raw:?}");
+        std::process::exit(2);
+    }
+    u32::from_str_radix(digits, 16).unwrap_or_else(|_| {
+        eprintln!("falcgen bip3-gen: {what} {raw:?} is out of 32-bit range");
+        std::process::exit(2);
+    })
+}
+
+/// Maximum contiguous ascending writes that fit in `cap` bytes when each
+/// instruction is a `0x58` sequence (cost 6+4N, 2<=N<=255) or a 9-byte
+/// `0x7A` fallback for a single leftover write.
+fn max_compact_writes(cap: usize) -> usize {
+    let mut rem = cap;
+    let mut n = 0usize;
+    while rem >= 14 {
+        let vals = std::cmp::min(255, (rem - 6) / 4);
+        if vals < 2 {
+            break;
+        }
+        n += vals;
+        rem -= 6 + 4 * vals;
+    }
+    if rem >= 9 {
+        n += 1;
+    }
+    n
+}
+
+fn bip3_manifest_text(
+    spec: &falcgen::bip3::Bip3PayloadSpec,
+    payload_len: usize,
+    total_writes: usize,
+    restored_shadows: usize,
+    hist: &BTreeMap<u8, (&'static str, usize)>,
+    sha: &str,
+    research_nv_fuse: &[u32],
+    fit_summary: Option<&str>,
+) -> String {
+    let mut m = String::new();
+    m.push_str("BIP3 devinit payload manifest (offline artifact; hardware execution is a separately gated decision)\n");
+    m.push_str(&format!("  bytes:    {payload_len}\n"));
+    m.push_str(&format!("  writes:   {total_writes}\n"));
+    m.push_str(&format!("  zero_sense: {}\n", spec.zero_sense));
+    m.push_str(&format!("  en_sw:    {}\n", spec.en_sw));
+    m.push_str(&format!("  compact:  {}\n", spec.compact));
+    m.push_str(&format!("  max_seq_values: {}\n", spec.max_seq_values));
+    if let Some(shadows) = &spec.shadows {
+        let sh = shadows
+            .iter()
+            .map(|v| format!("{v:#010x}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        m.push_str(&format!("  shadows:  {sh}\n"));
+        m.push_str(&format!("  shadow_restores: {restored_shadows}\n"));
+    }
+    if !spec.skip_shadow_addrs.is_empty() {
+        let sk = spec
+            .skip_shadow_addrs
+            .iter()
+            .map(|a| format!("{a:#010x}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        m.push_str(&format!("  skip_shadow: {sk}\n"));
+    }
+    m.push_str(&format!("  sha256:   {sha}\n"));
+    if let Some(fit) = fit_summary {
+        m.push_str(&format!("  rom_fit:  {fit}\n"));
+    }
+    m.push_str("  instructions:\n");
+    for (op, (name, count)) in hist {
+        m.push_str(&format!("    {name} ({op:#04x}) x{count}\n"));
+    }
+    if spec.writes.is_empty() {
+        m.push_str("  writes_in_order: (none)\n");
+    } else {
+        m.push_str("  writes_in_order:\n");
+        for (addr, val) in &spec.writes {
+            m.push_str(&format!("    {addr:#010x} = {val:#010x}\n"));
+        }
+    }
+    if !research_nv_fuse.is_empty() {
+        m.push_str("  research_offsets:\n");
+        for addr in research_nv_fuse {
+            m.push_str(&format!(
+                "    {addr:#010x} is inside NV_FUSE but outside the known unlock allowlist\n"
+            ));
+        }
+    }
+    m.push_str("  preconditions:\n");
+    m.push_str("    - first-principles artifact: only BIP3 opcodes and caller-supplied numeric values, no NVIDIA VBIOS/firmware bytes; --rom is read-only capacity measurement and copies no ROM content (a patched full ROM still contains NVIDIA bytes and must stay out of git)\n");
+    m.push_str("    - readback is the only success criterion; decode/return status is not proof\n");
+    m.push_str("    - volatile only: fundamental reset/SBR/power cycle restores stock; no flash/OTP writes\n");
+    m.push_str("    - FUSECTRL literals restricted to 0x04000000/0x04000003/0x00000000; FUSEADDR/FUSEWDATA/FUSETIME never emitted\n");
+    m.push_str("    - no trailing 0x71 DONE; insert via a CALL/DONE seam (the ssdiag patcher adds seams and splits on instruction boundaries)\n");
+    m
+}
+
+/// Generate a generic Pascal/Maxwell BIP3 devinit payload:
+///   falcgen bip3-gen --writes 0x21354=0,0x21414=0 --zero-sense --en-sw \
+///         --shadows 1,1,4,1,1,1,1,1 --rom <vbios> --out <file>
+/// Arbitrary register offsets and arbitrary write counts are accepted (no
+/// fixed write-slot limit; contiguous ascending addresses compact into 0x58
+/// sequences automatically, and consecutive runs are split at 255 values).
+/// FUSECTRL only allows its three whitelisted literals and the OTP gateway
+/// registers (FUSEADDR/FUSEWDATA/FUSETIME_*) are refused.
+fn cmd_bip3_gen(args: &[String]) {
+    let mut spec = falcgen::bip3::Bip3PayloadSpec::default();
+    let mut out: Option<String> = None;
+    let mut golden: Option<String> = None;
+    let mut rom_path: Option<String> = None;
+    let mut gpu_index: Option<usize> = None;
+    let mut gpu_bus: Option<u32> = None;
+    let mut entry: Option<usize> = None;
+    let mut ram_groups = 1usize;
+    let mut max_bytes: usize = 0xFFFF;
+    let mut inspect = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--writes" => {
+                let s = opt_str(&mut it, "bip3-gen", "--writes");
+                let ws = parse_writes(&s).unwrap_or_else(|e| {
+                    eprintln!("falcgen bip3-gen: --writes: {e}");
+                    std::process::exit(2);
+                });
+                spec.writes.extend(ws);
+            }
+            "--writes-file" => {
+                let path = opt_str(&mut it, "bip3-gen", "--writes-file");
+                let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                    eprintln!("falcgen bip3-gen: cannot read {path}: {e}");
+                    std::process::exit(1);
+                });
+                for (lineno, raw) in text.lines().enumerate() {
+                    let line = raw.split('#').next().unwrap_or("").trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let ws = parse_writes(line).unwrap_or_else(|e| {
+                        eprintln!("falcgen bip3-gen: {path}:{}: {e}", lineno + 1);
+                        std::process::exit(2);
+                    });
+                    spec.writes.extend(ws);
+                }
+            }
+            "--zero-sense" => spec.zero_sense = true,
+            "--en-sw" => spec.en_sw = true,
+            "--shadows" => {
+                let raw = opt_str(&mut it, "bip3-gen", "--shadows");
+                let parts: Vec<&str> = raw.split(',').collect();
+                if parts.len() != 8 {
+                    eprintln!(
+                        "falcgen bip3-gen: --shadows needs exactly 8 comma-separated u32 values (got {})",
+                        parts.len()
+                    );
+                    std::process::exit(2);
+                }
+                let mut vals = [0u32; 8];
+                for (i, p) in parts.iter().enumerate() {
+                    vals[i] = parse_hex_cli(p, "--shadows value");
+                }
+                spec.shadows = Some(vals);
+            }
+            "--skip-shadow" => {
+                let v = opt_str(&mut it, "bip3-gen", "--skip-shadow");
+                spec.skip_shadow_addrs.push(parse_hex_cli(&v, "--skip-shadow"));
+            }
+            "--no-compact" => spec.compact = false,
+            "--seq-max" => {
+                let n = parse_opt_num(&mut it, "--seq-max");
+                if !(2..=255).contains(&n) {
+                    eprintln!("falcgen bip3-gen: --seq-max must be 2..=255");
+                    std::process::exit(2);
+                }
+                spec.max_seq_values = n as u8;
+            }
+            "--max-bytes" => {
+                let n = parse_opt_num(&mut it, "--max-bytes");
+                if n == 0 || n > 0xFFFF {
+                    eprintln!(
+                        "falcgen bip3-gen: --max-bytes must be 1..=65535 (16-bit BIP3 CALL/JUMP target range)"
+                    );
+                    std::process::exit(2);
+                }
+                max_bytes = n as usize;
+            }
+            "--rom" => rom_path = Some(opt_str(&mut it, "bip3-gen", "--rom")),
+            "--gpu" | "--gpu-index" => {
+                let n = parse_opt_num(&mut it, "--gpu");
+                if n >= 64 {
+                    eprintln!("falcgen bip3-gen: --gpu index must be 0..=63");
+                    std::process::exit(2);
+                }
+                gpu_index = Some(n as usize);
+            }
+            "--gpu-bus" => {
+                let n = parse_opt_num(&mut it, "--gpu-bus");
+                if n > 0xFF {
+                    eprintln!("falcgen bip3-gen: --gpu-bus must be a PCI bus number 0..=0xff");
+                    std::process::exit(2);
+                }
+                gpu_bus = Some(n as u32);
+            }
+            "--inspect" => inspect = true,
+            "--entry" => entry = Some(parse_opt_num(&mut it, "--entry") as usize),
+            "--ram-groups" => {
+                let n = parse_opt_num(&mut it, "--ram-groups");
+                if !(1..=64).contains(&n) {
+                    eprintln!("falcgen: --ram-groups must be 1..=64");
+                    std::process::exit(2);
+                }
+                ram_groups = n as usize;
+            }
+            "--out" => out = Some(opt_str(&mut it, "bip3-gen", "--out")),
+            "--golden" => golden = Some(opt_str(&mut it, "bip3-gen", "--golden")),
+            other => {
+                eprintln!("falcgen bip3-gen: unknown argument {other:?} (see `falcgen --help`)");
+                std::process::exit(2);
+            }
+        }
+    }
+    if rom_path.is_none() && (entry.is_some() || ram_groups != 1) {
+        eprintln!("falcgen bip3-gen: --entry/--ram-groups only apply with --rom");
+        std::process::exit(2);
+    }
+    if gpu_index.is_some() || gpu_bus.is_some() {
+        match rom_path.as_deref() {
+            Some("auto") | Some("nvapi") => {}
+            _ => {
+                eprintln!(
+                    "falcgen bip3-gen: --gpu/--gpu-bus only apply with --rom nvapi (alias auto)"
+                );
+                std::process::exit(2);
+            }
+        }
+    }
+    if gpu_index.is_some() && gpu_bus.is_some() {
+        eprintln!("falcgen bip3-gen: pass only one of --gpu / --gpu-bus");
+        std::process::exit(2);
+    }
+    if inspect {
+        let Some(rom_path) = rom_path else {
+            eprintln!("falcgen bip3-gen: --inspect requires --rom <vbios>|nvapi");
+            std::process::exit(2);
+        };
+        if !spec.writes.is_empty()
+            || spec.shadows.is_some()
+            || spec.zero_sense
+            || spec.en_sw
+            || out.is_some()
+            || golden.is_some()
+        {
+            eprintln!(
+                "falcgen bip3-gen: --inspect only measures ROM padding; omit payload/output options"
+            );
+            std::process::exit(2);
+        }
+        let rom = load_bip3_rom(&rom_path, gpu_index, gpu_bus);
+        match falcgen::bip3::fit_payload_in_rom(&rom, entry, ram_groups, &[]) {
+            Ok(fit) => {
+                println!(
+                    "padding scan: entry {:#x}, {} free 0x71 run(s), {} raw B / {} usable B (4 B seam per used run)",
+                    fit.entry,
+                    fit.runs.len(),
+                    fit.free_bytes,
+                    fit.usable_bytes()
+                );
+                let mut standalone = 0usize;
+                let mut compact = 0usize;
+                for (s, e) in &fit.runs {
+                    let cap = (e - s).saturating_sub(4);
+                    let z = cap / 9;
+                    let c = max_compact_writes(cap);
+                    standalone += z;
+                    compact += c;
+                    println!(
+                        "  {s:#06x}..{e:#06x}: {} B raw, capacity {cap} B -> up to {z} standalone ZM_REG writes or {c} contiguous 0x58 writes",
+                        e - s
+                    );
+                }
+                println!(
+                    "total: up to {standalone} standalone 9 B writes or {compact} contiguous writes (before zero-sense/en-sw/shadows); 0x58 sequence = 10+4N B, N<=255 per instruction"
+                );
+            }
+            Err(e) => {
+                eprintln!("falcgen bip3-gen: rom padding scan: {e}");
+                eprintln!(
+                    "  (the scan expects a raw Pascal/Maxwell VBIOS with a BIP3 BIT 'I' devinit script)"
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    let payload = match falcgen::bip3::build_bip3_payload(&spec) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("falcgen bip3-gen: {e}");
+            std::process::exit(2);
+        }
+    };
+    if payload.len() > max_bytes {
+        eprintln!(
+            "falcgen bip3-gen: payload is {} bytes, exceeding --max-bytes {} (use --no-compact/--max-bytes or fewer writes)",
+            payload.len(),
+            max_bytes
+        );
+        std::process::exit(2);
+    }
+    let restored_shadows = match spec.shadows {
+        Some(_) => falcgen::bip3::UNLOCK_SHADOWS
+            .iter()
+            .filter(|a| !spec.skip_shadow_addrs.contains(a))
+            .count(),
+        None => 0,
+    };
+    let total_writes = spec.writes.len()
+        + restored_shadows
+        + usize::from(spec.en_sw)
+        + if spec.zero_sense { 3 } else { 0 };
+    let mut hist: BTreeMap<u8, (&'static str, usize)> = BTreeMap::new();
+    let mut instrs = 0usize;
+    let mut off = 0usize;
+    while off < payload.len() {
+        let st = match falcgen::bip3::decode_step(&payload, off, 1) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("falcgen bip3-gen: internal payload decode error at {off:#x}: {e}");
+                std::process::exit(1);
+            }
+        };
+        hist.entry(st.op)
+            .and_modify(|(_, c)| *c += 1)
+            .or_insert((st.name, 1));
+        instrs += 1;
+        off += st.size;
+    }
+    let sha = falcgen::synth::sha256_hex(&payload);
+    println!(
+        "payload: {} bytes, {} register write(s), {} instruction(s), sha256 {}",
+        payload.len(),
+        total_writes,
+        instrs,
+        sha
+    );
+    let hs = hist
+        .iter()
+        .map(|(op, (name, c))| format!("{name} ({op:#04x}) x{c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("instructions: {hs}");
+
+    let mut research_nv_fuse: Vec<u32> = Vec::new();
+    for (addr, _) in &spec.writes {
+        let base = addr & !0x0000_0003;
+        if base & 0xE000_0000 == 0
+            && (falcgen::bip3::NV_FUSE_BASE..=falcgen::bip3::NV_FUSE_END).contains(&base)
+            && !falcgen::bip3::is_unlock_fuse_reg(base)
+            && !research_nv_fuse.contains(&base)
+        {
+            research_nv_fuse.push(base);
+        }
+    }
+    if !research_nv_fuse.is_empty() {
+        let addrs = research_nv_fuse
+            .iter()
+            .map(|a| format!("{a:#010x}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "note: {} NV_FUSE write(s) outside the known unlock allowlist ({addrs}); arbitrary research offsets are allowed, but the ssdiag patcher fuse gate only accepts them if the stock baseline already contains the identical write",
+            research_nv_fuse.len()
+        );
+    }
+
+    let mut fit_summary: Option<String> = None;
+    if let Some(rom_path) = rom_path {
+        let rom = load_bip3_rom(&rom_path, gpu_index, gpu_bus);
+        match falcgen::bip3::fit_payload_in_rom(&rom, entry, ram_groups, &payload) {
+            Ok(fit) => {
+                println!(
+                    "rom fit: entry {:#x}, {} free 0x71 run(s), {} raw B / {} usable B, {} chunk(s)",
+                    fit.entry,
+                    fit.runs.len(),
+                    fit.free_bytes,
+                    fit.usable_bytes(),
+                    fit.chunks()
+                );
+                for (s, e) in &fit.runs {
+                    println!(
+                        "  padding {s:#06x}..{e:#06x}: {} B raw, {} B usable after 4-byte seam",
+                        e - s,
+                        (e - s).saturating_sub(4)
+                    );
+                }
+                for (start, poff, len) in &fit.placements {
+                    println!(
+                        "  chunk @ {start:#06x}: payload [{poff:#x}..{:#x}) {} B",
+                        poff + len,
+                        len
+                    );
+                }
+                fit_summary = Some(format!(
+                    "entry {:#x}, {} run(s), {} chunk(s), raw {} B / usable {} B",
+                    fit.entry,
+                    fit.runs.len(),
+                    fit.chunks(),
+                    fit.free_bytes,
+                    fit.usable_bytes()
+                ));
+            }
+            Err(e) => {
+                eprintln!("falcgen bip3-gen: rom fit: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if let Some(path) = out {
+        std::fs::write(&path, &payload).unwrap_or_else(|e| {
+            eprintln!("falcgen bip3-gen: cannot write {path}: {e}");
+            std::process::exit(1);
+        });
+        let manifest = bip3_manifest_text(
+            &spec,
+            payload.len(),
+            total_writes,
+            restored_shadows,
+            &hist,
+            &sha,
+            &research_nv_fuse,
+            fit_summary.as_deref(),
+        );
+        let manifest_path = format!("{path}.manifest.txt");
+        std::fs::write(&manifest_path, &manifest).unwrap_or_else(|e| {
+            eprintln!("falcgen bip3-gen: cannot write {manifest_path}: {e}");
+            std::process::exit(1);
+        });
+        println!("manifest: {manifest_path}");
+    }
+    if let Some(path) = golden {
+        let want = std::fs::read(&path).unwrap_or_else(|e| {
+            eprintln!("falcgen bip3-gen: cannot read golden {path}: {e}");
+            std::process::exit(1);
+        });
+        let want_hex = falcgen::synth::sha256_hex(&want);
+        println!("golden:  {} bytes, sha256 {}", want.len(), want_hex);
+        if payload.len() == want.len() && payload == want {
+            println!("BYTE-IDENTICAL ✓");
+        } else {
+            let mut diffs = 0usize;
+            for i in 0..payload.len().min(want.len()) {
+                if payload[i] != want[i] {
+                    diffs += 1;
+                    if diffs <= 8 {
+                        println!(
+                            "  diff @ {i:#x}: ours {:02x} want {:02x}",
+                            payload[i], want[i]
+                        );
+                    }
+                }
+            }
+            println!(
+                "{} differing byte(s) (length ours {}, golden {}; showing first 8)",
+                diffs,
+                payload.len(),
+                want.len()
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod writes_tests {
     use super::*;
@@ -1937,5 +2492,56 @@ mod writes_tests {
         );
         assert!(!plain.contains("custom --writes operands supplied"));
         assert!(plain.contains("UNPROVEN: simulation-validated only"));
+    }
+
+    #[test]
+    fn bip3_manifest_records_writes_and_research_offsets() {
+        let spec = falcgen::bip3::Bip3PayloadSpec {
+            zero_sense: true,
+            en_sw: true,
+            writes: vec![
+                (falcgen::bip3::OPT_TPC_DISABLE, 0),
+                (0x0002_1500, 1),
+            ],
+            shadows: Some([1, 1, 4, 1, 1, 1, 1, 1]),
+            skip_shadow_addrs: vec![falcgen::bip3::UNLOCK_SHADOWS[0]],
+            compact: true,
+            max_seq_values: 255,
+        };
+        let mut hist = BTreeMap::new();
+        hist.insert(0x7Au8, ("ZM_REG", 3usize));
+        hist.insert(0x58u8, ("ZM_REG_SEQUENCE", 1usize));
+        let m = bip3_manifest_text(
+            &spec,
+            100,
+            11,
+            7,
+            &hist,
+            "deadbeef",
+            &[0x0002_1500],
+            Some("entry 0x10, 1 chunk"),
+        );
+        assert!(m.contains("bytes:    100"));
+        assert!(m.contains("zero_sense: true"));
+        assert!(m.contains("shadows:  0x00000001, 0x00000001, 0x00000004"));
+        assert!(m.contains("skip_shadow: 0x000211f8"));
+        assert!(m.contains("ZM_REG (0x7a) x3"));
+        assert!(m.contains("0x00021354 = 0x00000000"));
+        assert!(m.contains("0x00021500 = 0x00000001"));
+        assert!(m.contains("outside the known unlock allowlist"));
+        assert!(m.contains("rom_fit:  entry 0x10, 1 chunk"));
+        assert!(m.contains("readback is the only success criterion"));
+        assert_eq!(parse_hex_cli("0x1f", "test"), 0x1f);
+        assert_eq!(parse_hex_cli("DEADbeef", "test"), 0xDEAD_BEEF);
+        // Capacity estimates: 9 B standalone vs 10+4N contiguous sequence.
+        assert_eq!(max_compact_writes(0), 0);
+        assert_eq!(max_compact_writes(8), 0);
+        assert_eq!(max_compact_writes(9), 1);
+        assert_eq!(max_compact_writes(13), 1);
+        assert_eq!(max_compact_writes(14), 2);
+        assert_eq!(max_compact_writes(96), 22); // 6+4*22 = 94
+        assert_eq!(max_compact_writes(123), 29); // 6+4*29 = 122
+        assert_eq!(max_compact_writes(1026), 255); // one full 0x58 sequence
+        assert_eq!(max_compact_writes(1035), 256); // 255 + one 9 B ZM_REG
     }
 }

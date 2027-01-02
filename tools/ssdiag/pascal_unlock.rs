@@ -20,13 +20,20 @@ mod bip3;
 
 use bip3::{
     bit_tokens, decode_step, devinit_structs, fuse_baseline, fuse_gate_with_baseline,
-    unlock_payload_bytes_full, unlock_payload_bytes_with_opt, walk, Bip3Error, WalkReport,
+    unlock_payload_bytes_full,
+    unlock_payload_bytes_gpc_release_with_shadow_policy,
+    unlock_payload_bytes_two_pass_stage1, unlock_payload_bytes_two_pass_stage2,
+    unlock_payload_bytes_with_opt, walk, Bip3Error, GpcReleaseValues, WalkReport,
     EN_SW_OVERRIDE, FUSECTRL,
-    OPT_NVENC_DEFECTIVE, OPT_NVENC_DISABLE, OPT_TPC_DISABLE, STATUS_OPT_NVENC,
+    OPT_GPC_DEFECTIVE, OPT_GPC_DISABLE, OPT_GPC_DISABLE_CP,
+    OPT_NVENC_DEFECTIVE, OPT_NVENC_DISABLE,
+    OPT_PES_DEFECTIVE, OPT_PES_DISABLE, OPT_PES_DISABLE_CP,
+    OPT_TPC_DISABLE, OPT_TPC_DISABLE_CP,
+    STATUS_OPT_GPC, STATUS_OPT_NVENC, STATUS_OPT_PES_GPC0,
     STATUS_OPT_TPC_GPC0, UNLOCK_SHADOWS,
 };
 #[cfg(test)]
-use bip3::{unlock_payload_bytes, Kind, FUSECTRL_VALUES, NV_FUSE_BASE, NV_FUSE_END};
+use bip3::{is_unlock_fuse_reg, unlock_payload_bytes, Kind, FUSECTRL_VALUES, NV_FUSE_BASE, NV_FUSE_END};
 use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
@@ -43,10 +50,22 @@ pub const OPT_TPC_DEFECTIVE: u32 = 0x0002_15C8;
 ///   10de:1c02 -> GP106 0x136 (PR #653, GTX 1060 3GB)
 ///   10de:1b06 -> GP102 0x132 (PR #665 / #578, GTX 1080 Ti)
 ///   10de:1b81 -> GP104 0x134 (PR #630 comments, GTX 1070)
+///   10de:1bb1 -> GP104 0x134 (PR #674, Quadro P4000; whole-GPC + two-pass
+///     NVENC1 evidence)
+///   10de:15f0/15f7/15f8/15f9/15fa -> GP100 0x130 (P100; local read-only
+///     evidence docs/evidence/gp100-15fa-ph402-32g/, zero-sense physical
+///     validation still pending). GP100 requires --pascal-force-multi-tpc
+///     (60 SM full die) and the OPT_JTAGKEY_ACC_DIS shadow gate below.
 pub const UNLOCK_EVIDENCE_IDS: &[(u16, u32)] = &[
     (0x1C02, 0x136),
     (0x1B06, 0x132),
     (0x1B81, 0x134),
+    (0x1BB1, 0x134),
+    (0x15F0, 0x130),
+    (0x15F7, 0x130),
+    (0x15F8, 0x130),
+    (0x15F9, 0x130),
+    (0x15FA, 0x130),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -54,24 +73,220 @@ pub struct DieGeom {
     pub name: &'static str,
     pub widths: &'static [u8],
     pub slot_bits: u32,
+    /// PES bits per GPC when whole-GPC release is evidence-backed (GP104:
+    /// 3 bits/GPC, PR #630/#674; GP100: 2 bits/GPC). 0 = whole-GPC release
+    /// unsupported on this die; the legacy TPC-only plan is kept unchanged.
+    pub pes_slot_bits: u32,
+    /// SM per TPC (GeForce GP10x = 1; GP100/P100 = 2).
+    pub sm_per_tpc: u32,
+    /// CUDA cores per SM (128 on GeForce GP10x; 64 on GP100/P100).
+    pub cores_per_sm: u32,
+    /// GP100/GP104: OPT_*_DISABLE_CP mirrors may be subsets of the main
+    /// disable masks (GP100 15fa evidence: TPC_CP=0x04000018 vs 0x04008438;
+    /// GP104 P4000 #674: all CP mirrors 0 while mains are nonzero). Supersets
+    /// are refused, and STATUS_OPT_GPC/TPC/PES must agree with the main
+    /// disable masks for every GPC.
+    pub cp_mirror_subset: bool,
+    /// GP100: TPC-only releases still need the surface payload because the
+    /// zero-sense reset clears GPC/PES shadows and the CP mirror must be
+    /// updated; GP104 partial diagnostics keep the legacy TPC-only payload.
+    pub surface_payload_always: bool,
+    /// GP100: OPT_JTAGKEY_ACC_DIS (0x211f8) is R--4R read-only (no shadow
+    /// write) and reads 0xbadf5040 [PRIV_VIOLATION] at L0 in the only local
+    /// evidence. Never write it; accept that exact poison as a documented
+    /// read-protection constraint and skip its readback (any other poison is
+    /// refused).
+    pub skip_readonly_jtagkey_shadow: bool,
 }
 
-/// Per-die geometry (Pascal GP102/GP104/GP106 5-bit slots, GP107 3-bit).
+/// Per-die geometry (Pascal GP100/GP102/GP104/GP106 5-bit slots, GP107/GP108 3-bit).
 pub fn unlock_die(die_id: u32) -> Option<DieGeom> {
     match die_id {
+        0x130 => Some(DieGeom {
+            name: "GP100", widths: &[5, 5, 5, 5, 5, 5], slot_bits: 5,
+            pes_slot_bits: 2, sm_per_tpc: 2, cores_per_sm: 64,
+            cp_mirror_subset: true, surface_payload_always: true,
+            skip_readonly_jtagkey_shadow: true,
+        }),
         0x132 => Some(DieGeom {
             name: "GP102", widths: &[5, 5, 5, 5, 5, 5], slot_bits: 5,
+            pes_slot_bits: 0, sm_per_tpc: 1, cores_per_sm: 128,
+            cp_mirror_subset: false, surface_payload_always: false,
+            skip_readonly_jtagkey_shadow: false,
         }),
         0x134 => Some(DieGeom {
             name: "GP104", widths: &[5, 5, 5, 5], slot_bits: 5,
+            pes_slot_bits: 3, sm_per_tpc: 1, cores_per_sm: 128,
+            cp_mirror_subset: true, surface_payload_always: false,
+            skip_readonly_jtagkey_shadow: false,
         }),
         0x136 => Some(DieGeom {
             name: "GP106", widths: &[5, 5], slot_bits: 5,
+            pes_slot_bits: 0, sm_per_tpc: 1, cores_per_sm: 128,
+            cp_mirror_subset: false, surface_payload_always: false,
+            skip_readonly_jtagkey_shadow: false,
         }),
         0x137 => Some(DieGeom {
             name: "GP107", widths: &[3, 3], slot_bits: 3,
+            pes_slot_bits: 0, sm_per_tpc: 1, cores_per_sm: 128,
+            cp_mirror_subset: false, surface_payload_always: false,
+            skip_readonly_jtagkey_shadow: false,
+        }),
+        0x138 => Some(DieGeom {
+            name: "GP108", widths: &[3], slot_bits: 3,
+            pes_slot_bits: 0, sm_per_tpc: 1, cores_per_sm: 128,
+            cp_mirror_subset: false, surface_payload_always: false,
+            skip_readonly_jtagkey_shadow: false,
         }),
         _ => None,
+    }
+}
+
+/// Parse human-readable Pascal TPC selectors.
+///
+/// One selector is `GPC<g>,TPC<t>` or `GPC<g>.TPC<t>` (also `:`, `/` accepted);
+/// multiple selectors may be separated by comma/semicolon/whitespace or arrive
+/// via repeated CLI flags. Examples: `GPC0,TPC1`, `GPC0.TPC1,GPC5.TPC0`,
+/// `GPC0,TPC1;GPC5,TPC0`.
+pub fn parse_release_tpc_selectors(spec: &str) -> Result<Vec<(usize, usize)>, String> {
+    fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+        if s.len() >= prefix.len()
+            && s.get(..prefix.len())
+                .map_or(false, |p| p.eq_ignore_ascii_case(prefix))
+        {
+            s.get(prefix.len()..)
+        } else {
+            None
+        }
+    }
+    fn parse_num(what: &str, raw: &str) -> Result<usize, String> {
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("bad {what} {raw:?}: expected decimal digits"));
+        }
+        raw.parse::<usize>()
+            .map_err(|_| format!("{what} {raw:?} is out of range"))
+    }
+    fn parse_compact(tok: &str) -> Result<Option<(usize, usize)>, String> {
+        let mut sep: Option<usize> = None;
+        for (i, ch) in tok.char_indices() {
+            if matches!(ch, '.' | ':' | '/') {
+                if sep.is_some() {
+                    return Err(format!(
+                        "unrecognized TPC selector {tok:?} (use GPC0,TPC1 or GPC0.TPC1)"
+                    ));
+                }
+                sep = Some(i);
+            }
+        }
+        let Some(i) = sep else {
+            return Ok(None);
+        };
+        let left = &tok[..i];
+        let right = &tok[i + 1..];
+        let Some(g_raw) = strip_prefix_ci(left, "GPC") else {
+            return Err(format!(
+                "unrecognized TPC selector {tok:?} (expected GPC<g>,TPC<t>)"
+            ));
+        };
+        let Some(t_raw) = strip_prefix_ci(right, "TPC") else {
+            return Err(format!(
+                "unrecognized TPC selector {tok:?} (expected GPC<g>,TPC<t>)"
+            ));
+        };
+        Ok(Some((parse_num("GPC", g_raw)?, parse_num("TPC", t_raw)?)))
+    }
+
+    let mut out = Vec::new();
+    let mut pending_gpc: Option<usize> = None;
+    for tok in spec
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+    {
+        if let Some((g, t)) = parse_compact(tok)? {
+            if let Some(prev) = pending_gpc.take() {
+                return Err(format!(
+                    "GPC{prev} has no TPC component before {tok:?} (expected GPC{prev},TPC<n>)"
+                ));
+            }
+            out.push((g, t));
+            continue;
+        }
+        if let Some(rest) = strip_prefix_ci(tok, "GPC") {
+            if let Some(prev) = pending_gpc.take() {
+                return Err(format!(
+                    "GPC{prev} has no TPC component before {tok:?} (expected GPC{prev},TPC<n>)"
+                ));
+            }
+            pending_gpc = Some(parse_num("GPC", rest)?);
+        } else if let Some(rest) = strip_prefix_ci(tok, "TPC") {
+            let Some(g) = pending_gpc.take() else {
+                return Err(format!(
+                    "TPC selector {tok:?} needs a preceding GPC<n> (expected GPC0,TPC1)"
+                ));
+            };
+            out.push((g, parse_num("TPC", rest)?));
+        } else {
+            return Err(format!(
+                "unrecognized TPC selector {tok:?} (expected GPC0,TPC1 or GPC0.TPC1)"
+            ));
+        }
+    }
+    if let Some(g) = pending_gpc {
+        return Err(format!(
+            "GPC{g} has no TPC component (expected GPC{g},TPC<n>)"
+        ));
+    }
+    if out.is_empty() {
+        return Err("empty TPC selector list".into());
+    }
+    Ok(out)
+}
+
+/// Convert parsed `(gpc, tpc)` selectors into the raw `OPT_TPC_DISABLE` bitmask
+/// using the die's per-GPC parity geometry. Out-of-range selectors are refused
+/// before any device access.
+pub fn release_tpc_mask(
+    geom: &DieGeom,
+    selectors: &[(usize, usize)],
+) -> Result<u32, String> {
+    let mut mask = 0u32;
+    for &(g, t) in selectors {
+        let Some(&width) = geom.widths.get(g) else {
+            return Err(format!(
+                "GPC{g} out of range for {} (valid GPC0..{})",
+                geom.name,
+                geom.widths.len().saturating_sub(1)
+            ));
+        };
+        let width = width as usize;
+        if t >= width {
+            return Err(format!(
+                "GPC{g}.TPC{t} out of range for {} (GPC{g} has {width} TPC: TPC0..{})",
+                geom.name,
+                width.saturating_sub(1)
+            ));
+        }
+        let bit = geom.slot_bits as usize * g + t;
+        mask |= 1u32 << bit;
+    }
+    Ok(mask)
+}
+
+/// Resolve either the raw `--pascal-release-mask` or human-readable selectors
+/// into the effective release mask (`None` = release every stock-disabled TPC).
+pub fn resolve_release_mask(
+    geom: &DieGeom,
+    cfg: &PascalUnlockConfig,
+) -> Result<Option<u32>, String> {
+    if !cfg.release_tpcs.is_empty() {
+        if cfg.release_mask.is_some() {
+            return Err(
+                "--pascal-release-mask and --pascal-release-tpc are mutually exclusive".into(),
+            );
+        }
+        Ok(Some(release_tpc_mask(geom, &cfg.release_tpcs)?))
+    } else {
+        Ok(cfg.release_mask)
     }
 }
 
@@ -199,9 +414,7 @@ impl<'a> Vm<'a> {
         }
         if (NV_FUSE_BASE..=NV_FUSE_END).contains(&reg)
             && reg != FUSECTRL
-            && reg != EN_SW_OVERRIDE
-            && reg != OPT_TPC_DISABLE
-            && !UNLOCK_SHADOWS.contains(&reg)
+            && !is_unlock_fuse_reg(reg)
         {
             return Err(UnlockError(format!(
                 "replay refused: {name} writes NV_FUSE-block {reg:#010x} outside the allowlist"
@@ -549,22 +762,68 @@ impl<'a> Vm<'a> {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+pub struct GpcSurface {
+    pub gpc_disable: u32,
+    pub gpc_disable_cp: u32,
+    pub tpc_disable_cp: u32,
+    pub pes_disable: u32,
+    pub pes_disable_cp: u32,
+    pub gpc_defective: u32,
+    pub pes_defective: u32,
+    pub status_opt_gpc: u32,
+    pub status_opt_pes: Vec<u32>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Stock {
     pub en_sw: u32,
     pub opt_tpc_disable: u32,
     pub opt_tpc_defective: u32,
     pub status_opt_tpc: Vec<u32>,
-    pub gpc_fs: Vec<u32>,
+    /// `None` = stock GPC_FS unreadable; tolerated only on the GP104
+    /// whole-GPC path when a fuse-disabled GPC aperture is dead/power-gated
+    /// (evidence: gp104-1b81 baseline GPC3 aperture reads 0xbadf2023).
+    pub gpc_fs: Vec<Option<u32>>,
     pub shadows: [u32; 8],
+    /// GP100: payload omits OPT_JTAGKEY_ACC_DIS (0x211f8) because it is a
+    /// read-only fused bit (R--4R, no shadow write).
+    pub jtagkey_shadow_skipped: bool,
+    /// GP100: 0x211f8 read back 0xbadf5040 [PRIV_VIOLATION] at L0; accepted
+    /// as a documented read-protection constraint and skipped in readback.
+    pub jtagkey_shadow_poison: bool,
     /// Optional NVENC unlock surface (PR #674, GP104 1bb1): unreadable
     /// values disable the NVENC write without blocking the TPC unlock.
     pub opt_nvenc_disable: Option<u32>,
     pub opt_nvenc_defective: Option<u32>,
     pub status_opt_nvenc: Option<u32>,
+    /// Whole-GPC release surface on GP104/GP100; None on GP102/GP106/GP107/GP108.
+    pub gpc_surface: Option<GpcSurface>,
 }
 
 pub fn stock_snapshot(io: &mut dyn UnlockIo, geom: &DieGeom) -> Result<Stock, UnlockError> {
+    stock_snapshot_ex(io, geom, false)
+}
+
+/// `allow_pgraph_gated_gpc_fs` is used only by the preflight retry after a
+/// disable-enable cycle still leaves PMC_ENABLE.PGRAPH=0. On a non-surface
+/// die (GP102/GP106/GP107/GP108) the expected GPC_FS values can be derived
+/// exactly from OPT_TPC_DISABLE and the die geometry, and the real GPC_FS
+/// readback is retried after the driver re-enables PGRAPH. Surface dies keep
+/// their existing dead-aperture policy.
+fn stock_snapshot_ex(
+    io: &mut dyn UnlockIo,
+    geom: &DieGeom,
+    allow_pgraph_gated_gpc_fs: bool,
+) -> Result<Stock, UnlockError> {
     let rd = |io: &mut dyn UnlockIo, a: u32| io.rd32(a);
+    let req = |io: &mut dyn UnlockIo, a: u32, name: &str| -> Result<u32, UnlockError> {
+        let v = io.rd32(a);
+        if poison(v) {
+            Err(UnlockError(format!("{name} unreadable")))
+        } else {
+            Ok(v)
+        }
+    };
     let en_sw = rd(io, EN_SW_OVERRIDE);
     if poison(en_sw) {
         return Err(UnlockError("EN_SW_OVERRIDE unreadable (BAR0 poison)".into()));
@@ -579,16 +838,64 @@ pub fn stock_snapshot(io: &mut dyn UnlockIo, geom: &DieGeom) -> Result<Stock, Un
             "OPT_TPC_DEFECTIVE unreadable - cannot prove the defect gate".into(),
         ));
     }
+    let pmc_enable = rd(io, PMC_ENABLE);
+    let pgraph_gated = !poison(pmc_enable) && (pmc_enable & 0x1000) == 0;
     let mut shadows = [0u32; 8];
+    let mut jtagkey_shadow_poison = false;
     for (i, a) in UNLOCK_SHADOWS.iter().enumerate() {
         let v = rd(io, *a);
         if poison(v) {
+            if i == 0 && geom.skip_readonly_jtagkey_shadow {
+                if v != 0xBADF_5040 {
+                    return Err(UnlockError(format!(
+                        "GP100 shadow {a:#x} OPT_JTAGKEY_ACC_DIS read {v:#010x} - \
+                         expected PRIV_VIOLATION poison 0xbadf5040 (documented R--4R \
+                         read-protection constraint); refusing unexpected poison"
+                    )));
+                }
+                jtagkey_shadow_poison = true;
+                shadows[0] = 0; // omitted from payload; readback skips this slot
+                continue;
+            }
             return Err(UnlockError(format!("shadow {a:#x} unreadable")));
         }
         shadows[i] = v;
     }
+    let jtagkey_shadow_skipped = geom.skip_readonly_jtagkey_shadow;
+    let gpc_surface = if geom.pes_slot_bits > 0 {
+        let gpc_disable = req(io, OPT_GPC_DISABLE, "OPT_GPC_DISABLE")?;
+        let gpc_disable_cp = req(io, OPT_GPC_DISABLE_CP, "OPT_GPC_DISABLE_CP")?;
+        let tpc_disable_cp = req(io, OPT_TPC_DISABLE_CP, "OPT_TPC_DISABLE_CP")?;
+        let pes_disable = req(io, OPT_PES_DISABLE, "OPT_PES_DISABLE")?;
+        let pes_disable_cp = req(io, OPT_PES_DISABLE_CP, "OPT_PES_DISABLE_CP")?;
+        let gpc_defective = req(io, OPT_GPC_DEFECTIVE, "OPT_GPC_DEFECTIVE")?;
+        let pes_defective = req(io, OPT_PES_DEFECTIVE, "OPT_PES_DEFECTIVE")?;
+        let status_opt_gpc = req(io, STATUS_OPT_GPC, "STATUS_OPT_GPC")?;
+        let mut status_opt_pes = Vec::new();
+        for g in 0..geom.widths.len() {
+            status_opt_pes.push(req(
+                io,
+                STATUS_OPT_PES_GPC0 + 4 * g as u32,
+                &format!("STATUS_OPT_PES_GPC{g}"),
+            )?);
+        }
+        Some(GpcSurface {
+            gpc_disable,
+            gpc_disable_cp,
+            tpc_disable_cp,
+            pes_disable,
+            pes_disable_cp,
+            gpc_defective,
+            pes_defective,
+            status_opt_gpc,
+            status_opt_pes,
+        })
+    } else {
+        None
+    };
     let mut status = Vec::new();
     let mut fs = Vec::new();
+    let mut fs_any_readable = false;
     for g in 0..geom.widths.len() {
         let st = rd(io, STATUS_OPT_TPC_GPC0 + 4 * g as u32);
         if poison(st) {
@@ -596,10 +903,30 @@ pub fn stock_snapshot(io: &mut dyn UnlockIo, geom: &DieGeom) -> Result<Stock, Un
         }
         let fv = rd(io, GPC_FS_BASE + g as u32 * GPC_FS_STRIDE + GPC_FS_OFF);
         if poison(fv) {
-            return Err(UnlockError(format!("GPC{g}_FS unreadable")));
+            let allow_dead = gpc_surface.as_ref().map_or(false, |s| s.gpc_disable != 0);
+            let allow_gated = allow_pgraph_gated_gpc_fs
+                && pgraph_gated
+                && gpc_surface.is_none();
+            if !allow_dead && !allow_gated {
+                return Err(UnlockError(format!(
+                    "GPC{g}_FS unreadable (raw {fv:#010x}, PMC_ENABLE={pmc_enable:#010x}, PGRAPH={})",
+                    if pgraph_gated { "gated" } else { "on" }
+                )));
+            }
+            fs.push(None);
+        } else {
+            fs_any_readable = true;
+            fs.push(Some(fv));
         }
         status.push(st);
-        fs.push(fv);
+    }
+    if gpc_surface.as_ref().map_or(false, |s| s.gpc_disable != 0)
+        && !fs_any_readable
+        && !(allow_pgraph_gated_gpc_fs && pgraph_gated)
+    {
+        return Err(UnlockError(
+            "GPC*_FS unreadable for all GPCs - PGRAPH may be power-gated".into(),
+        ));
     }
     let opt_v = |io: &mut dyn UnlockIo, a: u32| {
         let v = io.rd32(a);
@@ -615,10 +942,28 @@ pub fn stock_snapshot(io: &mut dyn UnlockIo, geom: &DieGeom) -> Result<Stock, Un
         status_opt_tpc: status,
         gpc_fs: fs,
         shadows,
+        jtagkey_shadow_skipped,
+        jtagkey_shadow_poison,
         opt_nvenc_disable,
         opt_nvenc_defective,
         status_opt_nvenc,
+        gpc_surface,
     })
+}
+
+#[derive(Debug, Clone)]
+pub struct GpcReleasePlan {
+    /// GPC bits cleared in OPT_GPC_DISABLE and OPT_GPC_DISABLE_CP.
+    pub released_gpcs: u32,
+    /// Flat PES bits cleared in OPT_PES_DISABLE and OPT_PES_DISABLE_CP.
+    pub released_pes: u32,
+    pub opt_gpc_disable_after: u32,
+    pub opt_gpc_disable_cp_after: u32,
+    pub opt_tpc_disable_cp_after: u32,
+    pub opt_pes_disable_after: u32,
+    pub opt_pes_disable_cp_after: u32,
+    pub expected_status_gpc: u32,
+    pub expected_status_pes: Vec<u32>,
 }
 
 #[derive(Debug)]
@@ -626,11 +971,21 @@ pub struct Plan {
     pub released_tpcs: u32,
     pub opt_tpc_after: u32,
     pub expected_status: Vec<u32>,
-    pub expected_gpc_fs: Vec<u32>,
+    /// `None` = GPC_FS is not verifiable on this path (dead aperture of a
+    /// fuse-disabled GPC that is not being released).
+    pub expected_gpc_fs: Vec<Option<u32>>,
     /// Bits cleared in OPT_NVENC_DISABLE (PR #674: bit1 = NVENC1 cut).
     pub nvenc_release: u32,
     pub opt_nvenc_after: Option<u32>,
     pub expected_status_nvenc: Option<u32>,
+    /// Whole-GPC/TPC/PES + CP-mirror plan; None on GP102/GP106/GP107/GP108.
+    pub gpc_release: Option<GpcReleasePlan>,
+    /// Use the surface payload (three 0x58 pairs) instead of the legacy
+    /// TPC-only payload. GP104: only when a whole GPC is released (partial
+    /// diagnostics stay legacy 123 B). GP100: always, because zero-sense also
+    /// resets GPC/PES shadows and the CP mirror must be updated even for a
+    /// TPC-only release (evidence 15fa GPU0: GPC=0, PES=0x2).
+    pub surface_payload: bool,
 }
 
 #[allow(dead_code)]
@@ -641,6 +996,10 @@ pub fn unlock_plan(stock: &Stock, geom: &DieGeom) -> Result<Plan, UnlockError> {
 /// Build the unlock plan for an explicit release mask (TPC bits to release).
 /// `None` releases every fuse-disabled TPC (default full unlock). Partial
 /// masks are diagnostic: only bits already disabled in stock may be released.
+/// On GP104 (geometry carries `pes_slot_bits`), releasing every TPC bit of a
+/// fuse-disabled GPC also releases that whole GPC (`OPT_GPC_DISABLE` + CP
+/// mirror) and its PES bits (+ CP mirror), but only when the stock cut is
+/// fully self-consistent and no DEFECTIVE bit blocks it.
 pub fn unlock_plan_release(
     stock: &Stock,
     geom: &DieGeom,
@@ -682,9 +1041,89 @@ pub fn unlock_plan_release(
         )));
     }
     let defective = stock.opt_tpc_defective;
-    let mut expected_status = Vec::new();
-    let mut expected_fs = Vec::new();
-    let mut released_total = 0u32;
+    let pes_w = geom.pes_slot_bits;
+    let pes_mask = if pes_w > 0 { (1u32 << pes_w) - 1 } else { 0 };
+    let surf = stock.gpc_surface.as_ref();
+    if let Some(s) = surf {
+        if geom.cp_mirror_subset {
+            // GP100 (15fa evidence) and GP104 (PR #674 P4000: all _CP
+            // mirrors are 0): the CP-side mirrors may be subsets of the main
+            // disable masks, but they may not contain extra bits, and
+            // STATUS_OPT_GPC/TPC/PES must agree with the disable masks for
+            // every GPC before any surface write.
+            let gpc_mask = (1u32 << geom.widths.len()) - 1;
+            if s.gpc_disable & !gpc_mask != 0 {
+                return Err(UnlockError(format!(
+                    "OPT_GPC_DISABLE {:#x} has bits outside the {} geometry ({:?})",
+                    s.gpc_disable, geom.name, geom.widths
+                )));
+            }
+            if s.gpc_disable_cp & !s.gpc_disable != 0 {
+                return Err(UnlockError(format!(
+                    "OPT_GPC_DISABLE_CP {:#x} is not a subset of OPT_GPC_DISABLE {:#x} - \
+                     CP mirror inconsistent, refusing surface release",
+                    s.gpc_disable_cp, s.gpc_disable
+                )));
+            }
+            if s.tpc_disable_cp & !stock.opt_tpc_disable != 0 {
+                return Err(UnlockError(format!(
+                    "OPT_TPC_DISABLE_CP {:#x} is not a subset of OPT_TPC_DISABLE {:#x} - \
+                     CP mirror inconsistent, refusing surface release",
+                    s.tpc_disable_cp, stock.opt_tpc_disable
+                )));
+            }
+            if s.pes_disable_cp & !s.pes_disable != 0 {
+                return Err(UnlockError(format!(
+                    "OPT_PES_DISABLE_CP {:#x} is not a subset of OPT_PES_DISABLE {:#x} - \
+                     CP mirror inconsistent, refusing surface release",
+                    s.pes_disable_cp, s.pes_disable
+                )));
+            }
+            if (s.status_opt_gpc & gpc_mask) != (s.gpc_disable & gpc_mask) {
+                return Err(UnlockError(format!(
+                    "STATUS_OPT_GPC={:#x} does not match OPT_GPC_DISABLE={:#x} for the {} \
+                     geometry - inconsistent stock readback, refusing surface release",
+                    s.status_opt_gpc, s.gpc_disable, geom.name
+                )));
+            }
+            if s.pes_disable & !((1u32 << (pes_w * geom.widths.len() as u32)) - 1) != 0 {
+                return Err(UnlockError(format!(
+                    "OPT_PES_DISABLE {:#x} has bits outside the {} geometry",
+                    s.pes_disable, geom.name
+                )));
+            }
+            for (g, &width) in geom.widths.iter().enumerate() {
+                let mask = (1u32 << width) - 1;
+                let tpc_slot = (stock.opt_tpc_disable >> (slot * g as u32)) & mask;
+                if stock.status_opt_tpc[g] & mask != tpc_slot {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: STATUS_OPT_TPC_GPC{g}={:#x} does not match \
+                         OPT_TPC_DISABLE slot {tpc_slot:#x} - inconsistent stock readback, \
+                         refusing surface release",
+                        stock.status_opt_tpc[g]
+                    )));
+                }
+                let pes_shift = pes_w * g as u32;
+                let pes_slot = (s.pes_disable >> pes_shift) & pes_mask;
+                let sp = s
+                    .status_opt_pes
+                    .get(g)
+                    .copied()
+                    .ok_or_else(|| UnlockError(format!("STATUS_OPT_PES_GPC{g} missing")))?;
+                if sp & pes_mask != pes_slot {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: STATUS_OPT_PES_GPC{g}={sp:#x} does not match \
+                         OPT_PES_DISABLE slot {pes_slot:#x} - inconsistent stock readback, \
+                         refusing surface release"
+                    )));
+                }
+            }
+        }
+    }
+    let mut released_gpcs = 0u32;
+    let mut released_pes = 0u32;
+    let mut whole_release = vec![false; geom.widths.len()];
+    let mut live_by_gpc = vec![0u32; geom.widths.len()];
     for (g, &width) in geom.widths.iter().enumerate() {
         let mask = (1u32 << width) - 1;
         let rel = (release_mask >> (slot * g as u32)) & mask;
@@ -695,12 +1134,171 @@ pub fn unlock_plan_release(
                  defect-marked TPC must stay off"
             )));
         }
-        let s = stock.status_opt_tpc[g];
-        expected_status.push(s & !rel & mask);
-        let live = rel.count_ones();
-        expected_fs.push((stock.gpc_fs[g] & !0xFF) | (((stock.gpc_fs[g] & 0xFF) + live) & 0xFF));
-        released_total += live;
+        live_by_gpc[g] = rel.count_ones();
+        if let Some(s) = surf {
+            let gpc_disabled = (s.gpc_disable >> g) & 1 != 0;
+            if gpc_disabled && rel == mask && pes_w > 0 {
+                // A whole-GPC release is requested: the six disable shadows
+                // and their _CP mirrors plus the status map must all agree on
+                // a clean, defect-free whole-GPC cut (PR #630 / #674 step4d).
+                let tpc_slot = (stock.opt_tpc_disable >> (slot * g as u32)) & mask;
+                let pes_shift = pes_w * g as u32;
+                let pes_slot = (s.pes_disable >> pes_shift) & pes_mask;
+                let gpc_def = (s.gpc_defective >> g) & 1;
+                let pes_def = (s.pes_defective >> pes_shift) & pes_mask;
+                if !geom.cp_mirror_subset {
+                    // Dies without cp_mirror_subset require the CP mirrors to
+                    // equal the main disable masks exactly. GP100/GP104 allow
+                    // subsets; those were validated as subset-only and
+                    // status-consistent above.
+                    if s.gpc_disable_cp != s.gpc_disable {
+                        return Err(UnlockError(format!(
+                            "GPC{g}: OPT_GPC_DISABLE_CP {:#x} != OPT_GPC_DISABLE {:#x} - \
+                             CP mirror inconsistent, refusing whole-GPC release",
+                            s.gpc_disable_cp, s.gpc_disable
+                        )));
+                    }
+                    if s.tpc_disable_cp != stock.opt_tpc_disable {
+                        return Err(UnlockError(format!(
+                            "GPC{g}: OPT_TPC_DISABLE_CP {:#x} != OPT_TPC_DISABLE {:#x} - \
+                             CP mirror inconsistent, refusing whole-GPC release",
+                            s.tpc_disable_cp, stock.opt_tpc_disable
+                        )));
+                    }
+                    if s.pes_disable_cp != s.pes_disable {
+                        return Err(UnlockError(format!(
+                            "GPC{g}: OPT_PES_DISABLE_CP {:#x} != OPT_PES_DISABLE {:#x} - \
+                             CP mirror inconsistent, refusing whole-GPC release",
+                            s.pes_disable_cp, s.pes_disable
+                        )));
+                    }
+                }
+                if tpc_slot != mask {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: OPT_TPC_DISABLE slot {tpc_slot:#x} is not the full {mask:#x} mask - \
+                         stock cut is not a clean whole-GPC disable, refusing release"
+                    )));
+                }
+                if pes_slot != pes_mask {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: OPT_PES_DISABLE slot {pes_slot:#x} is not the full {pes_mask:#x} mask - \
+                         stock cut is not a clean whole-GPC disable, refusing release"
+                    )));
+                }
+                if (s.status_opt_gpc >> g) & 1 == 0 {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: STATUS_OPT_GPC={:#x} does not show the GPC disabled while \
+                         OPT_GPC_DISABLE={:#x} does - inconsistent stock readback, refusing release",
+                        s.status_opt_gpc, s.gpc_disable
+                    )));
+                }
+                if stock.status_opt_tpc[g] & mask != mask {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: STATUS_OPT_TPC_GPC{g}={:#x} does not show all TPCs disabled while \
+                         OPT_TPC_DISABLE={:#x} does - inconsistent stock readback, refusing release",
+                        stock.status_opt_tpc[g], stock.opt_tpc_disable
+                    )));
+                }
+                let sp = s
+                    .status_opt_pes
+                    .get(g)
+                    .copied()
+                    .ok_or_else(|| UnlockError(format!("STATUS_OPT_PES_GPC{g} missing")))?;
+                if sp & pes_mask != pes_mask {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: STATUS_OPT_PES_GPC{g}={sp:#x} does not show all PES disabled while \
+                         OPT_PES_DISABLE={:#x} does - inconsistent stock readback, refusing release",
+                        s.pes_disable
+                    )));
+                }
+                if gpc_def != 0 {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: OPT_GPC_DEFECTIVE={:#x} marks this GPC defective - refusing release",
+                        s.gpc_defective
+                    )));
+                }
+                if pes_def != 0 {
+                    return Err(UnlockError(format!(
+                        "GPC{g}: released PES {pes_mask:#x} overlap OPT_PES_DEFECTIVE {pes_def:#x} - \
+                         defect-marked PES must stay off"
+                    )));
+                }
+                released_gpcs |= 1 << g;
+                released_pes |= pes_mask << pes_shift;
+                whole_release[g] = true;
+            }
+        }
     }
+    let fs_high = stock
+        .gpc_fs
+        .iter()
+        .flatten()
+        .next()
+        .map(|v| v & !0xFF)
+        .unwrap_or(0x0004_0000);
+    let mut expected_status = Vec::new();
+    let mut expected_fs = Vec::new();
+    let mut released_total = 0u32;
+    for (g, &width) in geom.widths.iter().enumerate() {
+        let mask = (1u32 << width) - 1;
+        let rel = (release_mask >> (slot * g as u32)) & mask;
+        let live = live_by_gpc[g];
+        released_total += live;
+        expected_status.push(stock.status_opt_tpc[g] & !rel & mask);
+        if whole_release[g] {
+            // A released GPC re-enumerates with all TPCs live (evidence:
+            // step4d all four GPCs FS_GPC=0x00040005), not stock_low + live.
+            expected_fs.push(Some((fs_high & !0xFF) | width as u32));
+        } else if let Some(Some(f)) = stock.gpc_fs.get(g) {
+            expected_fs.push(Some((f & !0xFF) | (((f & 0xFF) + live) & 0xFF)));
+        } else if matches!(stock.gpc_fs.get(g), Some(None)) {
+            if surf.is_none() {
+                // Non-surface dies only reach here through the preflight
+                // PGRAPH-gated fallback: derive the expected active TPC
+                // count from the stock disable mask and die geometry. The
+                // real GPC_FS readback is still attempted after the driver
+                // re-enables PGRAPH.
+                let stock_disabled = (stock.opt_tpc_disable >> (slot * g as u32)) & mask;
+                let after_disabled = stock_disabled & !rel;
+                let low = width as u32 - after_disabled.count_ones();
+                expected_fs.push(Some((fs_high & !0xFF) | low));
+            } else if surf.map_or(true, |s| s.gpc_disable == 0) {
+                return Err(UnlockError(format!(
+                    "GPC{g}_FS unreadable - cannot verify readback"
+                )));
+            } else {
+                expected_fs.push(None);
+            }
+        } else {
+            return Err(UnlockError(format!(
+                "GPC{g}_FS missing - cannot verify readback"
+            )));
+        }
+    }
+    let gpc_release = surf.map(|s| {
+        let expected_status_pes = (0..geom.widths.len())
+            .map(|g| {
+                let shift = pes_w * g as u32;
+                let rel = if pes_w > 0 {
+                    (released_pes >> shift) & pes_mask
+                } else {
+                    0
+                };
+                s.status_opt_pes.get(g).copied().unwrap_or(0) & !rel & pes_mask
+            })
+            .collect();
+        GpcReleasePlan {
+            released_gpcs,
+            released_pes,
+            opt_gpc_disable_after: s.gpc_disable & !released_gpcs,
+            opt_gpc_disable_cp_after: s.gpc_disable_cp & !released_gpcs,
+            opt_tpc_disable_cp_after: s.tpc_disable_cp & !release_mask,
+            opt_pes_disable_after: s.pes_disable & !released_pes,
+            opt_pes_disable_cp_after: s.pes_disable_cp & !released_pes,
+            expected_status_gpc: s.status_opt_gpc & !released_gpcs,
+            expected_status_pes,
+        }
+    });
     // PR #674 NVENC1 unlock: clear disabled, non-defective bits of
     // OPT_NVENC_DISABLE (DATA[1:0], stock 0x2 -> 0). Defect-marked engines
     // stay disabled. If the snapshot is unreadable we leave NVENC untouched
@@ -713,6 +1311,8 @@ pub fn unlock_plan_release(
             }
             (opt, _def, status) => (0, opt, status),
         };
+    let surface_payload =
+        surf.is_some() && (released_gpcs != 0 || geom.surface_payload_always);
     Ok(Plan {
         released_tpcs: released_total,
         opt_tpc_after: stock.opt_tpc_disable & !release_mask,
@@ -721,6 +1321,8 @@ pub fn unlock_plan_release(
         nvenc_release,
         opt_nvenc_after,
         expected_status_nvenc,
+        gpc_release,
+        surface_payload,
     })
 }
 
@@ -742,6 +1344,45 @@ pub fn readback_verify(
     if let Some(want) = plan.expected_status_nvenc {
         checks.push(("STATUS_OPT_NVENC".into(), io.rd32(STATUS_OPT_NVENC), want));
     }
+    if let Some(gp) = &plan.gpc_release {
+        checks.push((
+            "OPT_GPC_DISABLE".into(),
+            io.rd32(OPT_GPC_DISABLE),
+            gp.opt_gpc_disable_after,
+        ));
+        checks.push((
+            "OPT_GPC_DISABLE_CP".into(),
+            io.rd32(OPT_GPC_DISABLE_CP),
+            gp.opt_gpc_disable_cp_after,
+        ));
+        checks.push((
+            "OPT_TPC_DISABLE_CP".into(),
+            io.rd32(OPT_TPC_DISABLE_CP),
+            gp.opt_tpc_disable_cp_after,
+        ));
+        checks.push((
+            "OPT_PES_DISABLE".into(),
+            io.rd32(OPT_PES_DISABLE),
+            gp.opt_pes_disable_after,
+        ));
+        checks.push((
+            "OPT_PES_DISABLE_CP".into(),
+            io.rd32(OPT_PES_DISABLE_CP),
+            gp.opt_pes_disable_cp_after,
+        ));
+        checks.push((
+            "STATUS_OPT_GPC".into(),
+            io.rd32(STATUS_OPT_GPC),
+            gp.expected_status_gpc,
+        ));
+        for g in 0..geom.widths.len() {
+            checks.push((
+                format!("STATUS_OPT_PES_GPC{g}"),
+                io.rd32(STATUS_OPT_PES_GPC0 + 4 * g as u32),
+                gp.expected_status_pes.get(g).copied().unwrap_or(0),
+            ));
+        }
+    }
     // GPC_FS lives in the PGRAPH aperture and reads BADF poison while
     // PMC_ENABLE.PGRAPH (bit 12) is gated off. DEVINIT leaves PGRAPH off
     // (PMC_ENABLE=0x40002121 on success), so GPC_FS is verified later,
@@ -754,11 +1395,13 @@ pub fn readback_verify(
             plan.expected_status[g],
         ));
         if pgraph_up {
-            checks.push((
-                format!("GPC{g}_FS"),
-                io.rd32(GPC_FS_BASE + g as u32 * GPC_FS_STRIDE + GPC_FS_OFF),
-                plan.expected_gpc_fs[g],
-            ));
+            if let Some(want) = plan.expected_gpc_fs[g] {
+                checks.push((
+                    format!("GPC{g}_FS"),
+                    io.rd32(GPC_FS_BASE + g as u32 * GPC_FS_STRIDE + GPC_FS_OFF),
+                    want,
+                ));
+            }
         }
     }
     for (name, got, want) in checks {
@@ -777,9 +1420,98 @@ pub fn readback_verify(
         ));
     }
     for (i, a) in UNLOCK_SHADOWS.iter().enumerate() {
+        if i == 0 && stock.jtagkey_shadow_skipped && stock.jtagkey_shadow_poison {
+            // GP100: OPT_JTAGKEY_ACC_DIS is R--4R read-only and L0 reads it
+            // as 0xbadf5040 [PRIV_VIOLATION]; value cannot be verified.
+            continue;
+        }
         let got = io.rd32(*a);
         if got != stock.shadows[i] {
             bad.push(format!("shadow {a:#x}: got {got:#010x} want {:#010x}", stock.shadows[i]));
+        }
+    }
+    bad
+}
+
+/// PR #674 two-pass: readback after pass 1 (zero-sense + NVENC + shadows)
+/// before the preserving XVE SW_RESET. TPC/GPC/PES topology and STATUS are
+/// still stock; EN_SW=1, the NVENC target and the restored shadows are the
+/// only permitted changes. GPC_FS stays deferred until PGRAPH is powered.
+fn readback_verify_stage1(
+    io: &mut dyn UnlockIo,
+    stock: &Stock,
+    plan: &Plan,
+    geom: &DieGeom,
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut checks: Vec<(String, u32, u32)> = vec![
+        ("EN_SW_OVERRIDE".into(), io.rd32(EN_SW_OVERRIDE), 1),
+        (
+            "OPT_TPC_DISABLE".into(),
+            io.rd32(OPT_TPC_DISABLE),
+            stock.opt_tpc_disable,
+        ),
+    ];
+    if let Some(want) = plan.opt_nvenc_after {
+        checks.push(("OPT_NVENC_DISABLE".into(), io.rd32(OPT_NVENC_DISABLE), want));
+    }
+    if let Some(want) = plan.expected_status_nvenc {
+        checks.push(("STATUS_OPT_NVENC".into(), io.rd32(STATUS_OPT_NVENC), want));
+    }
+    if let Some(s) = &stock.gpc_surface {
+        for (name, addr, want) in [
+            ("OPT_GPC_DISABLE", OPT_GPC_DISABLE, s.gpc_disable),
+            ("OPT_GPC_DISABLE_CP", OPT_GPC_DISABLE_CP, s.gpc_disable_cp),
+            ("OPT_TPC_DISABLE_CP", OPT_TPC_DISABLE_CP, s.tpc_disable_cp),
+            ("OPT_PES_DISABLE", OPT_PES_DISABLE, s.pes_disable),
+            ("OPT_PES_DISABLE_CP", OPT_PES_DISABLE_CP, s.pes_disable_cp),
+            ("STATUS_OPT_GPC", STATUS_OPT_GPC, s.status_opt_gpc),
+        ] {
+            checks.push((name.into(), io.rd32(addr), want));
+        }
+        for g in 0..geom.widths.len() {
+            checks.push((
+                format!("STATUS_OPT_PES_GPC{g}"),
+                io.rd32(STATUS_OPT_PES_GPC0 + 4 * g as u32),
+                s.status_opt_pes.get(g).copied().unwrap_or(0),
+            ));
+        }
+    }
+    for g in 0..geom.widths.len() {
+        checks.push((
+            format!("STATUS_OPT_TPC_GPC{g}"),
+            io.rd32(STATUS_OPT_TPC_GPC0 + 4 * g as u32),
+            stock.status_opt_tpc[g],
+        ));
+    }
+    for (name, got, want) in checks {
+        if got != want {
+            bad.push(format!("{name}: got {got:#010x} want {want:#010x}"));
+        }
+    }
+    let ctrl = io.rd32(FUSECTRL);
+    if poison(ctrl) || ctrl & 3 != 0 {
+        bad.push(format!(
+            "FUSECTRL cmd-idle: got {ctrl:#010x} (poison={})",
+            poison(ctrl)
+        ));
+    }
+    let scratch = io.rd32(PTOP_SCRATCH1);
+    if poison(scratch) || scratch & 2 != 2 {
+        bad.push(format!(
+            "PTOP_SCRATCH1.DEVINIT_COMPLETED: got {scratch:#010x} want bit1=1"
+        ));
+    }
+    for (i, a) in UNLOCK_SHADOWS.iter().enumerate() {
+        if i == 0 && stock.jtagkey_shadow_skipped && stock.jtagkey_shadow_poison {
+            continue;
+        }
+        let got = io.rd32(*a);
+        if got != stock.shadows[i] {
+            bad.push(format!(
+                "shadow {a:#x}: got {got:#010x} want {:#010x}",
+                stock.shadows[i]
+            ));
         }
     }
     bad
@@ -860,15 +1592,71 @@ pub fn patch_image(
     patch_image_with_opt(rom, stock, entry, ram_group_count, 0)
 }
 
+/// Load a raw BIP3 instruction stream from disk (for example
+/// `falcgen bip3-gen --out payload.bin`). Only write/RMW/delay instructions
+/// are accepted; the stream must not end with a `DONE` (the ROM patcher adds
+/// its own CALL/DONE seams). Upper bound 65535 bytes matches the 16-bit BIP3
+/// CALL/JUMP target range and bip3-gen's --max-bytes hard cap.
+pub fn load_payload_file(path: &str) -> Result<Vec<u8>, String> {
+    let data = std::fs::read(path)
+        .map_err(|e| format!("--pascal-payload-file {path}: cannot read: {e}"))?;
+    if data.is_empty() {
+        return Err(format!("--pascal-payload-file {path}: file is empty"));
+    }
+    if data.len() > 0xFFFF {
+        return Err(format!(
+            "--pascal-payload-file {path}: {} B exceeds the 65535-byte BIP3 CALL/JUMP target range",
+            data.len()
+        ));
+    }
+    let mut off = 0usize;
+    while off < data.len() {
+        let st = decode_step(&data, off, 1).map_err(|e| {
+            format!("--pascal-payload-file {path}: decode error at {off:#x}: {e}")
+        })?;
+        if !matches!(
+            st.kind,
+            bip3::Kind::Write | bip3::Kind::Rmw | bip3::Kind::Delay
+        ) {
+            return Err(format!(
+                "--pascal-payload-file {path}: instruction {} at {off:#x} is not a write/RMW/delay \
+                 (expected raw `falcgen bip3-gen --out` output without trailing DONE/control ops)",
+                st.name
+            ));
+        }
+        off += st.size;
+    }
+    if off != data.len() {
+        return Err(format!(
+            "--pascal-payload-file {path}: instruction stream overruns file (end {off:#x}, {} B)",
+            data.len()
+        ));
+    }
+    Ok(data)
+}
+
 /// Diagnostic payload modes (same 123-byte length / chunk boundaries as the
-/// real payload, unused slots padded with 3-byte TIME(0) no-ops).
+/// real legacy payload, unused slots padded with 3-byte TIME(0) no-ops).
+/// `full` emits the real payload: the GP104/GP100 surface release variant
+/// when `gpc_release` is present (GP104 142 B / 151 B with NVENC; GP100
+/// 133 B / 142 B because the read-only 0x211f8 shadow write is omitted),
+/// else the legacy TPC-only/NVENC payload (123 B / 118 B).
 pub fn diagnostic_payload(
     mode: &str,
     shadows: &[u32; 8],
     opt_tpc_after: u32,
     opt_nvenc_after: Option<u32>,
+    gpc_release: Option<&GpcReleaseValues>,
+    skip_jtagkey_shadow: bool,
 ) -> Result<Vec<u8>, UnlockError> {
     if mode == "full" {
+        if let Some(w) = gpc_release {
+            return Ok(unlock_payload_bytes_gpc_release_with_shadow_policy(
+                shadows,
+                w,
+                skip_jtagkey_shadow,
+            ));
+        }
         return Ok(unlock_payload_bytes_full(shadows, opt_tpc_after, opt_nvenc_after));
     }
     let mut out = Vec::with_capacity(128);
@@ -1062,10 +1850,16 @@ pub fn patch_image_with_payload(
         pos = take_end;
     }
     if pos < payload.len() {
+        let caps: Vec<String> = runs
+            .iter()
+            .map(|(s, e)| format!("{:#x}..{:#x} ({} B)", s, e, e - s))
+            .collect();
         return Err(UnlockError(format!(
-            "not enough free padding for the {}-byte payload (placed {})",
+            "not enough free padding for the {}-byte payload (placed {}; provably free 0x71 runs: {}) - \
+             refusing rather than omitting writes; wrong ROM/geometry or a payload that needs more free areas",
             payload.len(),
-            pos
+            pos,
+            if caps.is_empty() { "none".to_string() } else { caps.join(", ") }
         )));
     }
     let mut out = rom.to_vec();
@@ -1237,11 +2031,241 @@ mod tests {
         }
     }
 
+    #[test]
+    fn release_tpc_selectors_parse_user_forms() {
+        assert_eq!(
+            parse_release_tpc_selectors("GPC0,TPC1").unwrap(),
+            vec![(0, 1)]
+        );
+        assert_eq!(
+            parse_release_tpc_selectors("gpc0.tpc1").unwrap(),
+            vec![(0, 1)]
+        );
+        assert_eq!(
+            parse_release_tpc_selectors("GPC0.TPC1,GPC5.TPC0").unwrap(),
+            vec![(0, 1), (5, 0)]
+        );
+        assert_eq!(
+            parse_release_tpc_selectors("GPC0,TPC1,GPC5,TPC0").unwrap(),
+            vec![(0, 1), (5, 0)]
+        );
+        assert_eq!(
+            parse_release_tpc_selectors("GPC0:TPC1; GPC5,TPC0").unwrap(),
+            vec![(0, 1), (5, 0)]
+        );
+        for bad in [
+            "",
+            "GPC0",
+            "TPC1",
+            "GPC0,TPC",
+            "GPCx,TPC1",
+            "GPC0,TPC1,TPC0",
+            "TPC0,GPC1",
+            "GPC0..TPC1",
+            "0,1",
+        ] {
+            assert!(
+                parse_release_tpc_selectors(bad).is_err(),
+                "selector {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn release_tpc_mask_maps_geometry_and_turns_into_partial_plan() {
+        let geom = unlock_die(0x132).unwrap(); // GP102: 6 GPC x 5 TPC, slot 5
+        assert_eq!(release_tpc_mask(&geom, &[(0, 0)]).unwrap(), 0x1);
+        assert_eq!(release_tpc_mask(&geom, &[(0, 1)]).unwrap(), 0x2);
+        assert_eq!(release_tpc_mask(&geom, &[(5, 0)]).unwrap(), 0x0200_0000);
+        assert_eq!(
+            release_tpc_mask(&geom, &[(0, 1), (5, 0)]).unwrap(),
+            0x0200_0002
+        );
+        assert!(release_tpc_mask(&geom, &[(6, 0)]).is_err());
+        assert!(release_tpc_mask(&geom, &[(0, 5)]).is_err());
+
+        let g107 = unlock_die(0x137).unwrap(); // GP107: 2 GPC x 3 TPC, slot 3
+        assert_eq!(release_tpc_mask(&g107, &[(1, 2)]).unwrap(), 1 << 5);
+        assert!(release_tpc_mask(&g107, &[(0, 3)]).is_err());
+
+        let geom = unlock_die(0x132).unwrap();
+        let stock = Stock {
+            en_sw: 0,
+            opt_tpc_disable: 0x0200_0001,
+            opt_tpc_defective: 0,
+            status_opt_tpc: vec![1, 0, 0, 0, 0, 1],
+            gpc_fs: vec![Some(0x0004_0004); 6],
+            shadows: [1, 1, 4, 1, 1, 1, 1, 1],
+            jtagkey_shadow_skipped: false,
+            jtagkey_shadow_poison: false,
+            opt_nvenc_disable: Some(0),
+            opt_nvenc_defective: Some(0),
+            status_opt_nvenc: Some(0),
+            gpc_surface: None,
+        };
+        let sel = parse_release_tpc_selectors("GPC5,TPC0").unwrap();
+        let mask = release_tpc_mask(&geom, &sel).unwrap();
+        let plan = unlock_plan_release(&stock, &geom, Some(mask)).unwrap();
+        assert_eq!(plan.released_tpcs, 1);
+        assert_eq!(plan.opt_tpc_after, 0x1);
+        assert_eq!(plan.expected_status, vec![1, 0, 0, 0, 0, 0]);
+        assert_eq!(plan.expected_gpc_fs[0], Some(0x0004_0004));
+        assert_eq!(plan.expected_gpc_fs[5], Some(0x0004_0005));
+
+        let cfg = PascalUnlockConfig {
+            delivery: "replay".into(),
+            dry: true,
+            rom_path: None,
+            entry: None,
+            trailer_off: None,
+            ram_group_count: None,
+            ram_group: None,
+            force_multi_tpc: false,
+            release_mask: None,
+            release_tpcs: sel,
+            payload_file: None,
+            payload_mode: "full".into(),
+            phase: None,
+        };
+        assert_eq!(resolve_release_mask(&geom, &cfg).unwrap(), Some(0x0200_0000));
+        let mut both = cfg.clone();
+        both.release_mask = Some(0x1);
+        assert!(resolve_release_mask(&geom, &both)
+            .unwrap_err()
+            .contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn payload_file_loader_accepts_bip3_stream_and_rejects_bad_input() {
+        let dir = std::env::temp_dir();
+        let base = format!("ssdiag-pascal-payload-test-{}", std::process::id());
+        let good = dir.join(format!("{base}.bin"));
+        let payload = unlock_payload_bytes(&[1, 1, 4, 1, 1, 1, 1, 1]);
+        std::fs::write(&good, &payload).unwrap();
+        assert_eq!(
+            load_payload_file(good.to_str().unwrap()).unwrap(),
+            payload
+        );
+
+        let done = dir.join(format!("{base}-done.bin"));
+        let mut with_done = payload.clone();
+        with_done.push(0x71);
+        std::fs::write(&done, &with_done).unwrap();
+        let err = load_payload_file(done.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("not a write/RMW/delay"), "{err}");
+
+        let empty = dir.join(format!("{base}-empty.bin"));
+        std::fs::write(&empty, []).unwrap();
+        let err = load_payload_file(empty.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+
+        let missing = dir.join(format!("{base}-missing.bin"));
+        assert!(load_payload_file(missing.to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_file(&good);
+        let _ = std::fs::remove_file(&done);
+        let _ = std::fs::remove_file(&empty);
+    }
+
+    fn gp104_empty_surface() -> GpcSurface {
+        GpcSurface {
+            gpc_disable: 0,
+            gpc_disable_cp: 0,
+            tpc_disable_cp: 0,
+            pes_disable: 0,
+            pes_disable_cp: 0,
+            gpc_defective: 0,
+            pes_defective: 0,
+            status_opt_gpc: 0,
+            status_opt_pes: vec![0, 0, 0, 0],
+        }
+    }
+
+    fn gp104_baseline_stock() -> Stock {
+        // docs/evidence/gp104-1b81/README.md + baseline map: GTX 1070
+        // OPT_GPC_DISABLE=0x4, TPC=0x7c00, PES=0x1c0 (matching _CP mirrors),
+        // STATUS_OPT_GPC=0x34, TPC(2)=0x1f, PES(2)=7, all DEFECTIVE=0.
+        Stock {
+            en_sw: 0,
+            opt_tpc_disable: 0x7c00,
+            opt_tpc_defective: 0,
+            status_opt_tpc: vec![0, 0, 0x1f, 0],
+            gpc_fs: vec![
+                Some(0x0004_0005),
+                Some(0x0004_0005),
+                Some(0x0004_0005),
+                None, // dead aperture at stock (gp104-1b81 GPC3 = 0xbadf2023)
+            ],
+            shadows: [1, 1, 4, 1, 1, 1, 1, 1],
+            jtagkey_shadow_skipped: false,
+            jtagkey_shadow_poison: false,
+            opt_nvenc_disable: Some(0),
+            opt_nvenc_defective: Some(0),
+            status_opt_nvenc: Some(0),
+            gpc_surface: Some(GpcSurface {
+                gpc_disable: 0x4,
+                gpc_disable_cp: 0x4,
+                tpc_disable_cp: 0x7c00,
+                pes_disable: 0x1c0,
+                pes_disable_cp: 0x1c0,
+                gpc_defective: 0,
+                pes_defective: 0,
+                status_opt_gpc: 0x34,
+                status_opt_pes: vec![0, 0, 7, 0],
+            }),
+        }
+    }
+
     fn zm(reg: u32, val: u32) -> Vec<u8> {
         let mut v = vec![0x7A];
         v.extend_from_slice(&reg.to_le_bytes());
         v.extend_from_slice(&val.to_le_bytes());
         v
+    }
+
+    /// Synthetic 256 KiB-shaped BIP3 container (no NVIDIA bytes) with the
+    /// GP104/GP106 entry stub shape. `free` lists provably-free 0x71 runs.
+    fn synth_patch_rom(free: &[(usize, usize)]) -> Vec<u8> {
+        let mut rom = vec![0xAAu8; 0x9000];
+        for &(s, e) in free {
+            for b in &mut rom[s..e] {
+                *b = 0x71;
+            }
+        }
+        // BIT header at 0x210, one 'I' token (v1, len 0x28, data 0x85B9).
+        let bit = 0x210usize;
+        rom[bit..bit + 6].copy_from_slice(b"\xff\xb8BIT\x00");
+        rom[bit + 8] = 12;
+        rom[bit + 9] = 6;
+        rom[bit + 10] = 1;
+        let e = bit + 12;
+        rom[e] = b'I';
+        rom[e + 1] = 1;
+        rom[e + 2..e + 4].copy_from_slice(&0x28u16.to_le_bytes());
+        rom[e + 4..e + 6].copy_from_slice(&0x85B9u16.to_le_bytes());
+        let sum: u8 = rom[bit..bit + 11].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        rom[bit + 11] = sum.wrapping_neg();
+        // BIT 'I' data at 0x85B9: zero the 0x28-byte data block so the
+        // optional unknown-script pointer (data+0x0e) is absent, then set
+        // script_table=0x8600, cond=0.
+        for b in &mut rom[0x85B9..0x85E1] {
+            *b = 0;
+        }
+        rom[0x85B9..0x85BB].copy_from_slice(&0x8600u16.to_le_bytes());
+        rom[0x85BF..0x85C1].copy_from_slice(&0u16.to_le_bytes());
+        // script table [0x85E1, 0].
+        rom[0x8600..0x8602].copy_from_slice(&0x85E1u16.to_le_bytes());
+        rom[0x8602..0x8604].copy_from_slice(&0u16.to_le_bytes());
+        // entry stub: CALL main(0x8700); CALL noop(0x8604); DONE DONE.
+        rom[0x85E1..0x85E4].copy_from_slice(&call_bytes(0x8700));
+        rom[0x85E4..0x85E7].copy_from_slice(&call_bytes(0x8604));
+        rom[0x85E7] = 0x71;
+        rom[0x85E8] = 0x71;
+        rom[0x8604] = 0x71;
+        // main sub: one ZM write then DONE.
+        rom[0x8700..0x8709].copy_from_slice(&zm(0x0011_8340, 5));
+        rom[0x8709] = 0x71;
+        rom
     }
 
     fn call_bytes(t: u16) -> Vec<u8> {
@@ -1315,17 +2339,21 @@ mod tests {
             opt_tpc_disable: 1,
             opt_tpc_defective: 0,
             status_opt_tpc: vec![1, 0],
-            gpc_fs: vec![0x0004_0004, 0x0004_0005],
+            gpc_fs: vec![Some(0x0004_0004), Some(0x0004_0005)],
             shadows: [1, 1, 4, 1, 1, 1, 1, 1],
+            jtagkey_shadow_skipped: false,
+            jtagkey_shadow_poison: false,
             opt_nvenc_disable: Some(0),
             opt_nvenc_defective: Some(0),
             status_opt_nvenc: Some(0),
+            gpc_surface: None,
         };
         let geom = unlock_die(0x136).unwrap();
         let plan = unlock_plan(&stock, &geom).unwrap();
         assert_eq!(plan.released_tpcs, 1);
         assert_eq!(plan.expected_status, vec![0, 0]);
-        assert_eq!(plan.expected_gpc_fs, vec![0x0004_0005, 0x0004_0005]);
+        assert_eq!(plan.expected_gpc_fs, vec![Some(0x0004_0005), Some(0x0004_0005)]);
+        assert!(plan.gpc_release.is_none());
         // 读回失败路径
         let mut io = FakeIo::new();
         assert!(!readback_verify(&mut io, &stock, &plan, &geom, 1).is_empty());
@@ -1356,17 +2384,20 @@ mod tests {
             opt_tpc_disable: 1 << 5,
             opt_tpc_defective: 0,
             status_opt_tpc: vec![0, 1],
-            gpc_fs: vec![0x0004_0004, 0x0004_0000],
+            gpc_fs: vec![Some(0x0004_0004), Some(0x0004_0000)],
             shadows: [0; 8],
+            jtagkey_shadow_skipped: false,
+            jtagkey_shadow_poison: false,
             opt_nvenc_disable: Some(0),
             opt_nvenc_defective: Some(0),
             status_opt_nvenc: Some(0),
+            gpc_surface: None,
         };
         let geom = unlock_die(0x136).unwrap();
         let plan = unlock_plan(&stock, &geom).unwrap();
         assert_eq!(plan.released_tpcs, 1);
         assert_eq!(plan.expected_status, vec![0, 0]);
-        assert_eq!(plan.expected_gpc_fs, vec![0x0004_0004, 0x0004_0001]);
+        assert_eq!(plan.expected_gpc_fs, vec![Some(0x0004_0004), Some(0x0004_0001)]);
         // defect overlap in GPC1 refused
         let mut bad = stock;
         bad.opt_tpc_defective = 1 << 5;
@@ -1381,17 +2412,36 @@ mod tests {
             opt_tpc_disable: 0x3f,
             opt_tpc_defective: 0,
             status_opt_tpc: vec![0x1f, 1, 0, 0],
-            gpc_fs: vec![0x0004_0000, 0x0004_0004, 0x0004_0004, 0x0004_0004],
+            gpc_fs: vec![
+                Some(0x0004_0000),
+                Some(0x0004_0004),
+                Some(0x0004_0004),
+                Some(0x0004_0004),
+            ],
             shadows: [1, 1, 4, 1, 1, 1, 1, 1],
+            jtagkey_shadow_skipped: false,
+            jtagkey_shadow_poison: false,
             opt_nvenc_disable: Some(2),
             opt_nvenc_defective: Some(0),
             status_opt_nvenc: Some(2),
+            gpc_surface: Some(GpcSurface {
+                status_opt_pes: vec![0, 0, 0, 0],
+                ..gp104_empty_surface()
+            }),
         };
         let plan = unlock_plan(&stock, &geom).unwrap();
         assert_eq!(plan.nvenc_release, 2);
         assert_eq!(plan.opt_nvenc_after, Some(0));
         assert_eq!(plan.expected_status_nvenc, Some(0));
-        let p = diagnostic_payload("full", &stock.shadows, plan.opt_tpc_after, Some(0)).unwrap();
+        let p = diagnostic_payload(
+            "full",
+            &stock.shadows,
+            plan.opt_tpc_after,
+            Some(0),
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(p.len(), 118); // 0x58 compact shadow restore fits GP104 padding
         // defect-marked NVENC1 stays disabled
         stock.opt_nvenc_defective = Some(2);
@@ -1432,27 +2482,650 @@ mod tests {
             opt_tpc_disable: 0x21,
             opt_tpc_defective: 0,
             status_opt_tpc: vec![1, 1, 0, 0, 0, 0],
-            gpc_fs: vec![0x0004_0004, 0x0004_0004, 0x0004_0004, 0x0004_0004, 0x0004_0004, 0x0004_0004],
+            gpc_fs: vec![
+                Some(0x0004_0004), Some(0x0004_0004), Some(0x0004_0004),
+                Some(0x0004_0004), Some(0x0004_0004), Some(0x0004_0004),
+            ],
             shadows: [1, 1, 4, 1, 1, 1, 1, 1],
+            jtagkey_shadow_skipped: false,
+            jtagkey_shadow_poison: false,
             opt_nvenc_disable: Some(0),
             opt_nvenc_defective: Some(0),
             status_opt_nvenc: Some(0),
+            gpc_surface: None,
         };
         let plan = unlock_plan(&stock, &geom).unwrap();
         assert_eq!(plan.released_tpcs, 2);
         assert_eq!(plan.expected_status, vec![0; 6]);
-        assert_eq!(plan.expected_gpc_fs[0], 0x0004_0005);
-        assert_eq!(plan.expected_gpc_fs[1], 0x0004_0005);
-        assert!(plan.expected_gpc_fs[2..].iter().all(|&v| v == 0x0004_0004));
+        assert_eq!(plan.expected_gpc_fs[0], Some(0x0004_0005));
+        assert_eq!(plan.expected_gpc_fs[1], Some(0x0004_0005));
+        assert!(plan.expected_gpc_fs[2..].iter().all(|&v| v == Some(0x0004_0004)));
+        assert!(plan.gpc_release.is_none());
         // GP107 3-bit slot geometry still decodes (and rejects 5-bit spill)
         let g107 = unlock_die(0x137).unwrap();
         let mut s107 = stock.clone();
         s107.opt_tpc_disable = 0x38; // GPC1 all 3 TPCs (3-bit slot)
         s107.status_opt_tpc = vec![0, 7];
-        s107.gpc_fs = vec![0x0004_0003, 0x0004_0000];
+        s107.gpc_fs = vec![Some(0x0004_0003), Some(0x0004_0000)];
         let p107 = unlock_plan(&s107, &g107).unwrap();
         assert_eq!(p107.released_tpcs, 3);
         assert_eq!(p107.expected_status, vec![0, 0]);
+    }
+
+    #[test]
+    fn gp102_pgraph_gated_stock_falls_back_and_late_readback_verifies() {
+        // Another 1080 Ti can leave PGRAPH gated when the display driver is
+        // still initializing or idle: all GPC_FS reads are BADF poison. The
+        // strict snapshot refuses; the preflight fallback accepts only when
+        // PMC_ENABLE.PGRAPH=0 and derives GPC_FS from OPT_TPC_DISABLE.
+        let geom = unlock_die(0x132).unwrap();
+        let mut io = FakeIo::new();
+        io.wr32(EN_SW_OVERRIDE, 0);
+        io.wr32(OPT_TPC_DISABLE, 0x200_0001);
+        io.wr32(OPT_TPC_DEFECTIVE, 0);
+        io.wr32(PMC_ENABLE, 0);
+        for g in 1..6u32 {
+            io.wr32(STATUS_OPT_TPC_GPC0 + 4 * g, 0);
+        }
+        io.wr32(STATUS_OPT_TPC_GPC0, 1);
+        for g in 0..6u32 {
+            io.wr32(
+                GPC_FS_BASE + g * GPC_FS_STRIDE + GPC_FS_OFF,
+                0xBADF_1200,
+            );
+        }
+        let err = stock_snapshot(&mut io, &geom).unwrap_err();
+        assert!(err.0.contains("GPC0_FS unreadable"), "{}", err.0);
+        assert!(err.0.contains("0xbadf1200"), "{}", err.0);
+        assert!(err.0.contains("PGRAPH=gated"), "{}", err.0);
+
+        let stock = stock_snapshot_ex(&mut io, &geom, true).unwrap();
+        assert!(stock.gpc_fs.iter().all(|f| f.is_none()));
+        let plan = unlock_plan(&stock, &geom).unwrap();
+        assert_eq!(plan.expected_gpc_fs, vec![Some(0x0004_0005); 6]);
+        let partial = unlock_plan_release(&stock, &geom, Some(0x0200_0000)).unwrap();
+        assert_eq!(partial.expected_gpc_fs[0], Some(0x0004_0004));
+        assert_eq!(partial.expected_gpc_fs[5], Some(0x0004_0005));
+
+        // PGRAPH=1 but GPC_FS poison is not a power-gating race: keep strict.
+        io.wr32(PMC_ENABLE, 0x1000);
+        assert!(stock_snapshot(&mut io, &geom).is_err());
+        assert!(stock_snapshot_ex(&mut io, &geom, true).is_err());
+
+        // Once the driver re-enables PGRAPH the derived expectations verify.
+        let mut rb = FakeIo::new();
+        rb.wr32(EN_SW_OVERRIDE, 1);
+        rb.wr32(OPT_TPC_DISABLE, 0);
+        rb.wr32(PMC_ENABLE, 0x1000);
+        rb.wr32(FUSECTRL, 0xC004_0000);
+        rb.wr32(PTOP_SCRATCH1, 2);
+        for g in 0..6u32 {
+            rb.wr32(GPC_FS_BASE + g * GPC_FS_STRIDE + GPC_FS_OFF, 0x0004_0005);
+        }
+        assert!(readback_verify(&mut rb, &stock, &plan, &geom, 1).is_empty());
+        rb.wr32(GPC_FS_BASE + GPC_FS_OFF, 0x0004_0004);
+        let bad = readback_verify(&mut rb, &stock, &plan, &geom, 1);
+        assert!(bad.iter().any(|m| m.starts_with("GPC0_FS")), "{bad:?}");
+    }
+
+    #[test]
+    fn gp104_whole_gpc_plan_payload_and_readback() {
+        let geom = unlock_die(0x134).unwrap();
+        assert_eq!(geom.pes_slot_bits, 3);
+        let stock = gp104_baseline_stock();
+        let plan = unlock_plan(&stock, &geom).unwrap();
+        assert_eq!(plan.released_tpcs, 5);
+        assert_eq!(plan.opt_tpc_after, 0);
+        assert_eq!(plan.expected_status, vec![0, 0, 0, 0]);
+        assert_eq!(
+            plan.expected_gpc_fs,
+            vec![Some(0x0004_0005), Some(0x0004_0005), Some(0x0004_0005), None]
+        );
+        let gp = plan.gpc_release.as_ref().expect("GP104 gpc plan");
+        assert_eq!(gp.released_gpcs, 0x4);
+        assert_eq!(gp.released_pes, 0x1c0);
+        assert_eq!(gp.opt_gpc_disable_after, 0);
+        assert_eq!(gp.opt_gpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_tpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_pes_disable_after, 0);
+        assert_eq!(gp.opt_pes_disable_cp_after, 0);
+        assert_eq!(gp.expected_status_gpc, 0x30);
+        assert_eq!(gp.expected_status_pes, vec![0, 0, 0, 0]);
+
+        let w = GpcReleaseValues {
+            opt_gpc_disable: gp.opt_gpc_disable_after,
+            opt_tpc_disable: plan.opt_tpc_after,
+            opt_gpc_disable_cp: gp.opt_gpc_disable_cp_after,
+            opt_tpc_disable_cp: gp.opt_tpc_disable_cp_after,
+            opt_pes_disable: gp.opt_pes_disable_after,
+            opt_pes_disable_cp: gp.opt_pes_disable_cp_after,
+            opt_nvenc_disable: None,
+        };
+        let p = diagnostic_payload(
+            "full",
+            &stock.shadows,
+            plan.opt_tpc_after,
+            None,
+            Some(&w),
+            false,
+        )
+        .unwrap();
+        assert_eq!(p.len(), 142);
+        // Execute the assembled payload through the offline VM: every value
+        // lands at its register and all eight shadows are restored.
+        let mut rom = vec![0x71u8; 0x10];
+        rom.extend_from_slice(&p);
+        rom.push(0x71);
+        let mut io = FakeIo::new();
+        let mut vm = Vm::new(&rom, &mut io, None, None, None);
+        vm.run(0x10).unwrap();
+        for (addr, val) in [
+            (EN_SW_OVERRIDE, 1),
+            (OPT_TPC_DISABLE, 0),
+            (OPT_GPC_DISABLE, 0),
+            (OPT_GPC_DISABLE_CP, 0),
+            (OPT_TPC_DISABLE_CP, 0),
+            (OPT_PES_DISABLE, 0),
+            (OPT_PES_DISABLE_CP, 0),
+        ] {
+            assert_eq!(*io.regs.borrow().get(&addr).unwrap(), val, "reg {addr:#x}");
+        }
+        for (i, a) in UNLOCK_SHADOWS.iter().enumerate() {
+            assert_eq!(*io.regs.borrow().get(a).unwrap(), stock.shadows[i]);
+        }
+
+        // Readback: success first, then every new mirror/status field matters.
+        let mut rb = FakeIo::new();
+        rb.wr32(EN_SW_OVERRIDE, 1);
+        rb.wr32(OPT_TPC_DISABLE, 0);
+        rb.wr32(OPT_GPC_DISABLE, 0);
+        rb.wr32(OPT_GPC_DISABLE_CP, 0);
+        rb.wr32(OPT_TPC_DISABLE_CP, 0);
+        rb.wr32(OPT_PES_DISABLE, 0);
+        rb.wr32(OPT_PES_DISABLE_CP, 0);
+        rb.wr32(STATUS_OPT_GPC, 0x30);
+        rb.wr32(OPT_NVENC_DISABLE, 0);
+        rb.wr32(STATUS_OPT_NVENC, 0);
+        for g in 0..4u32 {
+            rb.wr32(STATUS_OPT_TPC_GPC0 + 4 * g, 0);
+            rb.wr32(STATUS_OPT_PES_GPC0 + 4 * g, 0);
+            rb.wr32(GPC_FS_BASE + g * GPC_FS_STRIDE + GPC_FS_OFF, 0x0004_0005);
+        }
+        rb.wr32(PMC_ENABLE, 0x1000);
+        rb.wr32(FUSECTRL, 0xC004_0000);
+        rb.wr32(PTOP_SCRATCH1, 2);
+        for (i, a) in UNLOCK_SHADOWS.iter().enumerate() {
+            rb.wr32(*a, stock.shadows[i]);
+        }
+        assert!(readback_verify(&mut rb, &stock, &plan, &geom, 1).is_empty());
+        for (addr, bad) in [
+            (OPT_GPC_DISABLE, 0x4u32),
+            (OPT_GPC_DISABLE_CP, 0x4),
+            (OPT_TPC_DISABLE_CP, 0x7c00),
+            (OPT_PES_DISABLE, 0x1c0),
+            (OPT_PES_DISABLE_CP, 0x1c0),
+            (STATUS_OPT_GPC, 0x34),
+            (STATUS_OPT_PES_GPC0 + 8, 7),
+        ] {
+            let orig = *rb.regs.borrow().get(&addr).unwrap();
+            rb.wr32(addr, bad);
+            let badv = readback_verify(&mut rb, &stock, &plan, &geom, 1);
+            assert!(
+                !badv.is_empty(),
+                "mutation at {addr:#x} must fail readback (want {bad:#x})"
+            );
+            rb.wr32(addr, orig);
+        }
+        // GPC3_FS expected None is skipped: poison there must not fail.
+        rb.wr32(GPC_FS_BASE + 3 * GPC_FS_STRIDE + GPC_FS_OFF, 0xBADF_2023);
+        assert!(readback_verify(&mut rb, &stock, &plan, &geom, 1).is_empty());
+    }
+
+    #[test]
+    fn gp104_whole_gpc_refuses_defect_inconsistent_and_partial() {
+        let geom = unlock_die(0x134).unwrap();
+        let base = gp104_baseline_stock();
+        let expect_err = |s: &Stock, needle: &str| {
+            let e = unlock_plan(s, &geom).unwrap_err();
+            assert!(e.0.contains(needle), "want {needle:?} in {:?}", e.0);
+        };
+        let mut s = base.clone();
+        s.gpc_surface.as_mut().unwrap().gpc_defective = 0x4;
+        expect_err(&s, "OPT_GPC_DEFECTIVE");
+        let mut s = base.clone();
+        s.gpc_surface.as_mut().unwrap().pes_defective = 0x1c0;
+        expect_err(&s, "OPT_PES_DEFECTIVE");
+        let mut s = base.clone();
+        s.opt_tpc_defective = 1 << 12; // GPC2 TPC2
+        expect_err(&s, "OPT_TPC_DEFECTIVE");
+        // PR #674 P4000 (GP104): _CP mirrors may be 0 (subsets), but bits
+        // outside the main disable masks remain refused.
+        let mut s = base.clone();
+        s.gpc_surface.as_mut().unwrap().gpc_disable_cp = 0x24;
+        expect_err(&s, "OPT_GPC_DISABLE_CP");
+        let mut s = base.clone();
+        s.gpc_surface.as_mut().unwrap().tpc_disable_cp = 0x1_7c00;
+        expect_err(&s, "OPT_TPC_DISABLE_CP");
+        let mut s = base.clone();
+        s.gpc_surface.as_mut().unwrap().pes_disable_cp = 0x3c0;
+        expect_err(&s, "OPT_PES_DISABLE_CP");
+        let mut s = base.clone();
+        {
+            let g = s.gpc_surface.as_mut().unwrap();
+            g.gpc_disable_cp = 0;
+            g.tpc_disable_cp = 0;
+            g.pes_disable_cp = 0;
+        }
+        let p4000_cp0 = unlock_plan(&s, &geom).unwrap();
+        assert_eq!(p4000_cp0.released_tpcs, 5);
+        assert_eq!(p4000_cp0.opt_tpc_after, 0);
+        let gp = p4000_cp0.gpc_release.as_ref().unwrap();
+        assert_eq!(gp.opt_gpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_tpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_pes_disable_cp_after, 0);
+        let mut s = base.clone();
+        {
+            let g = s.gpc_surface.as_mut().unwrap();
+            g.pes_disable = 0x40; // only one of three PES bits cut
+            g.pes_disable_cp = 0x40;
+        }
+        expect_err(&s, "OPT_PES_DISABLE slot");
+        let mut s = base.clone();
+        s.gpc_surface.as_mut().unwrap().status_opt_gpc = 0x30;
+        expect_err(&s, "STATUS_OPT_GPC");
+        let mut s = base.clone();
+        s.status_opt_tpc[2] = 0;
+        expect_err(&s, "STATUS_OPT_TPC_GPC2");
+        let mut s = base.clone();
+        s.gpc_surface.as_mut().unwrap().status_opt_pes[2] = 0;
+        expect_err(&s, "STATUS_OPT_PES_GPC2");
+
+        // Partial --pascal-release-mask diagnostics stay TPC-only: GPC/PES
+        // are not touched and the legacy 123-byte payload is used.
+        let plan = unlock_plan_release(&base, &geom, Some(0x400)).unwrap();
+        assert_eq!(plan.released_tpcs, 1);
+        assert_eq!(plan.opt_tpc_after, 0x7800);
+        let gp = plan.gpc_release.as_ref().unwrap();
+        assert_eq!(gp.released_gpcs, 0);
+        assert_eq!(gp.released_pes, 0);
+        assert_eq!(gp.opt_gpc_disable_after, 0x4);
+        assert_eq!(gp.expected_status_gpc, 0x34);
+        assert_eq!(plan.expected_status, vec![0, 0, 0x1e, 0]);
+        assert_eq!(plan.expected_gpc_fs[2], Some(0x0004_0006));
+        let legacy = diagnostic_payload(
+            "full",
+            &base.shadows,
+            plan.opt_tpc_after,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(legacy.len(), 123);
+        assert!(!plan.surface_payload);
+    }
+
+    #[test]
+    fn patch_placement_gpc_payload_capacity_and_boundaries() {
+        let geom = unlock_die(0x134).unwrap();
+        let base = gp104_baseline_stock();
+        let plan = unlock_plan(&base, &geom).unwrap();
+        let gp = plan.gpc_release.as_ref().unwrap();
+        let w = GpcReleaseValues {
+            opt_gpc_disable: gp.opt_gpc_disable_after,
+            opt_tpc_disable: plan.opt_tpc_after,
+            opt_gpc_disable_cp: gp.opt_gpc_disable_cp_after,
+            opt_tpc_disable_cp: gp.opt_tpc_disable_cp_after,
+            opt_pes_disable: gp.opt_pes_disable_after,
+            opt_pes_disable_cp: gp.opt_pes_disable_cp_after,
+            opt_nvenc_disable: None,
+        };
+        let p142 = diagnostic_payload("full", &base.shadows, plan.opt_tpc_after, None, Some(&w), false)
+            .unwrap();
+        assert_eq!(p142.len(), 142);
+        let w_nv = GpcReleaseValues { opt_nvenc_disable: Some(0), ..w };
+        let p151 = diagnostic_payload(
+            "full",
+            &base.shadows,
+            plan.opt_tpc_after,
+            Some(0),
+            Some(&w_nv),
+            false,
+        )
+        .unwrap();
+        assert_eq!(p151.len(), 151);
+
+        // GP102-style two slots (100 + 31 B raw -> 123 B usable after seams):
+        // legacy 123-byte payload fits, GP104 142-byte payload fails closed.
+        let rom_two_small = synth_patch_rom(&[(0x8710, 0x8774), (0x8780, 0x879F)]);
+        let legacy = unlock_payload_bytes(&[1, 1, 4, 1, 1, 1, 1, 1]);
+        let legacy_res = patch_image_with_payload(&rom_two_small, &base, None, 1, &legacy);
+        assert!(legacy_res.is_ok(), "{:?}", legacy_res.err());
+        let err = patch_image_with_payload(&rom_two_small, &base, None, 1, &p142).unwrap_err();
+        assert!(err.0.contains("not enough free padding for the 142-byte payload"), "{}", err.0);
+        assert!(err.0.contains("refusing rather than omitting writes"), "{}", err.0);
+
+        // GP104 evidence free areas: 87 + 76 + 72 + 30 B raw.
+        let rom_four = synth_patch_rom(&[
+            (0x8710, 0x8767),
+            (0x8770, 0x87BC),
+            (0x87C0, 0x8808),
+            (0x8810, 0x882E),
+        ]);
+        let (patched, prep) =
+            patch_image_with_payload(&rom_four, &base, None, 1, &p142).unwrap();
+        assert_eq!(prep.payload_len, 142);
+        assert_eq!(prep.chunks, 2);
+        let (patched_nv, prep_nv) =
+            patch_image_with_payload(&rom_four, &base, None, 1, &p151).unwrap();
+        assert_eq!(prep_nv.payload_len, 151);
+        assert_eq!(prep_nv.chunks, 3);
+
+        // Two GP104 large slots (87 + 76 B raw): 142 fits in 2 chunks, 151
+        // needs a third chunk and must fail closed instead of truncating.
+        let rom_two = synth_patch_rom(&[(0x8710, 0x8767), (0x8770, 0x87BC)]);
+        let (_, prep2) = patch_image_with_payload(&rom_two, &base, None, 1, &p142).unwrap();
+        assert_eq!(prep2.chunks, 2);
+        let err2 = patch_image_with_payload(&rom_two, &base, None, 1, &p151).unwrap_err();
+        assert!(err2.0.contains("not enough free padding for the 151-byte payload"), "{}", err2.0);
+
+        // Every chunk ends on an instruction boundary and the CALL+DONE seam
+        // points at the next chunk (last seam -> displaced entry CALL target).
+        for (img, rep) in [(&patched, &prep), (&patched_nv, &prep_nv)] {
+            for (i, (s, e)) in rep.patch_spans.iter().enumerate() {
+                let data = &img[*s..*e - 4];
+                let mut off = 0usize;
+                while off < data.len() {
+                    let st = decode_step(data, off, 1).unwrap();
+                    assert!(matches!(st.kind, Kind::Write | Kind::Delay));
+                    off += st.size;
+                }
+                assert_eq!(off, data.len(), "chunk {i} must end on an instruction boundary");
+                assert_eq!(img[*e - 4], 0x5B);
+                assert_eq!(img[*e - 1], 0x71);
+                let target = u16::from_le_bytes([img[*e - 3], img[*e - 2]]) as usize;
+                if i + 1 < rep.patch_spans.len() {
+                    assert_eq!(target, rep.patch_spans[i + 1].0);
+                } else {
+                    assert_eq!(target, rep.orig_entry_target);
+                }
+            }
+            assert_eq!(
+                rep.patch_spans.iter().map(|(s, e)| e - s).sum::<usize>(),
+                rep.payload_len + 4 * rep.chunks
+            );
+        }
+    }
+
+    #[test]
+    fn gp108_geometry_plan_three_bit_slot() {
+        // GP108 die 0x138: 1 GPC x 3 TPC, 3-bit slot packing (GP107 family),
+        // 3 SM; topology supported but no physical zero-sense evidence yet
+        // (PCI IDs intentionally absent from UNLOCK_EVIDENCE_IDS).
+        let geom = unlock_die(0x138).expect("GP108 topology");
+        assert_eq!(geom.name, "GP108");
+        assert_eq!(geom.widths, &[3]);
+        assert_eq!(geom.slot_bits, 3);
+        assert_eq!(geom.pes_slot_bits, 0);
+        let stock = Stock {
+            en_sw: 0,
+            opt_tpc_disable: 0x4, // GPC0.TPC2
+            opt_tpc_defective: 0,
+            status_opt_tpc: vec![0x4],
+            gpc_fs: vec![Some(0x0004_0004)],
+            shadows: [1, 1, 4, 1, 1, 1, 1, 1],
+            jtagkey_shadow_skipped: false,
+            jtagkey_shadow_poison: false,
+            opt_nvenc_disable: Some(0),
+            opt_nvenc_defective: Some(0),
+            status_opt_nvenc: Some(0),
+            gpc_surface: None,
+        };
+        let plan = unlock_plan(&stock, &geom).unwrap();
+        assert_eq!(plan.released_tpcs, 1);
+        assert_eq!(plan.opt_tpc_after, 0);
+        assert_eq!(plan.expected_status, vec![0]);
+        assert_eq!(plan.expected_gpc_fs, vec![Some(0x0004_0005)]);
+        assert!(plan.gpc_release.is_none());
+        // 5-bit spill bit 3 is outside the 3-bit slot geometry.
+        let mut bad = stock;
+        bad.opt_tpc_disable = 0x8;
+        bad.status_opt_tpc = vec![0];
+        assert!(unlock_plan(&bad, &geom).is_err());
+        for id in [0x1D01u16, 0x1D02, 0x1D10, 0x1D11, 0x1D12, 0x1D13, 0x1D16] {
+            assert!(!UNLOCK_EVIDENCE_IDS.iter().any(|(d, _)| *d == id));
+        }
+    }
+
+    fn gp100_geom_stock(opt_gpc_disable: u32, gpc_cp: u32, tpc: u32, tpc_cp: u32,
+                        pes: u32, pes_cp: u32, status_gpc: u32,
+                        status_tpc: [u32; 6], status_pes: [u32; 6],
+                        fs: [Option<u32>; 6]) -> Stock {
+        Stock {
+            en_sw: 0,
+            opt_tpc_disable: tpc,
+            opt_tpc_defective: 0,
+            status_opt_tpc: status_tpc.to_vec(),
+            gpc_fs: fs.to_vec(),
+            // 0x211f8 is read-protected on GP100; other seven match evidence.
+            shadows: [0, 1, 4, 1, 1, 1, 1, 1],
+            jtagkey_shadow_skipped: true,
+            jtagkey_shadow_poison: true,
+            opt_nvenc_disable: Some(0),
+            opt_nvenc_defective: Some(0),
+            status_opt_nvenc: Some(0),
+            gpc_surface: Some(GpcSurface {
+                gpc_disable: opt_gpc_disable,
+                gpc_disable_cp: gpc_cp,
+                tpc_disable_cp: tpc_cp,
+                pes_disable: pes,
+                pes_disable_cp: pes_cp,
+                gpc_defective: 0,
+                pes_defective: 0,
+                status_opt_gpc: status_gpc,
+                status_opt_pes: status_pes.to_vec(),
+            }),
+        }
+    }
+
+    #[test]
+    fn gp100_topology_tpc_only_gpu0_plan_payload_and_readback() {
+        // docs/evidence/gp100-15fa-ph402-32g/ GPU0 (48/60 SM): die 0x130,
+        // 6 GPC x 5 TPC x 2 SM/TPC, 5-bit TPC / 2-bit PES slots; CP mirrors
+        // are subsets (TPC_CP 0x04000018 vs TPC 0x04008438); 0x211f8 poison.
+        let geom = unlock_die(0x130).expect("GP100 topology");
+        assert_eq!(geom.name, "GP100");
+        assert_eq!(geom.widths, &[5, 5, 5, 5, 5, 5]);
+        assert_eq!(geom.slot_bits, 5);
+        assert_eq!(geom.pes_slot_bits, 2);
+        assert_eq!(geom.sm_per_tpc, 2);
+        assert_eq!(geom.cores_per_sm, 64);
+        assert!(geom.cp_mirror_subset);
+        assert!(geom.skip_readonly_jtagkey_shadow);
+        for id in [0x15F0u16, 0x15F7, 0x15F8, 0x15F9, 0x15FA] {
+            assert_eq!(
+                UNLOCK_EVIDENCE_IDS.iter().find(|(d, _)| *d == id),
+                Some(&(id, 0x130))
+            );
+        }
+
+        let stock = gp100_geom_stock(
+            0, 0, 0x0400_8438, 0x0400_0018, 0x2, 0x2, 0,
+            [0x18, 1, 1, 1, 0, 2], [2, 0, 0, 0, 0, 0],
+            [Some(0x40003), Some(0x40004), Some(0x40004),
+             Some(0x40004), Some(0x40005), Some(0x40004)],
+        );
+        // stock snapshot accepts only the exact L0 PRIV_VIOLATION poison on
+        // 0x211f8; other poison must fail closed.
+        let mut io = FakeIo::new();
+        io.wr32(UNLOCK_SHADOWS[0], 0xBADF_5040);
+        let snap = stock_snapshot(&mut io, &geom).unwrap();
+        assert!(snap.jtagkey_shadow_skipped);
+        assert!(snap.jtagkey_shadow_poison);
+        io.wr32(UNLOCK_SHADOWS[0], 0xBADF_2023);
+        let err = stock_snapshot(&mut io, &geom).unwrap_err();
+        assert!(err.0.contains("expected PRIV_VIOLATION"), "{}", err.0);
+
+        let plan = unlock_plan(&stock, &geom).unwrap();
+        assert_eq!(plan.released_tpcs, 6);
+        assert_eq!(plan.opt_tpc_after, 0);
+        assert_eq!(plan.expected_status, vec![0; 6]);
+        assert_eq!(plan.expected_gpc_fs, vec![Some(0x0004_0005); 6]);
+        assert!(plan.surface_payload);
+        let gp = plan.gpc_release.as_ref().expect("GP100 surface plan");
+        assert_eq!(gp.released_gpcs, 0);
+        assert_eq!(gp.released_pes, 0);
+        assert_eq!(gp.opt_gpc_disable_after, 0);
+        assert_eq!(gp.opt_gpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_tpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_pes_disable_after, 2);
+        assert_eq!(gp.opt_pes_disable_cp_after, 2);
+        assert_eq!(gp.expected_status_gpc, 0);
+        assert_eq!(gp.expected_status_pes, vec![2, 0, 0, 0, 0, 0]);
+
+        let w = GpcReleaseValues {
+            opt_gpc_disable: 0,
+            opt_tpc_disable: 0,
+            opt_gpc_disable_cp: 0,
+            opt_tpc_disable_cp: 0,
+            opt_pes_disable: 2,
+            opt_pes_disable_cp: 2,
+            opt_nvenc_disable: None,
+        };
+        let p = diagnostic_payload("full", &stock.shadows, plan.opt_tpc_after, None, Some(&w), true)
+            .unwrap();
+        // 33 prefix + 9 EN_SW + 42 pairs + 3 ZM shadows + 22 compact = 133 B
+        // (142 B with NVENC); 0x211f8 write omitted (R--4R read-only).
+        assert_eq!(p.len(), 133);
+        let w_nv = GpcReleaseValues { opt_nvenc_disable: Some(0), ..w };
+        let p_nv = diagnostic_payload("full", &stock.shadows, 0, Some(0), Some(&w_nv), true).unwrap();
+        assert_eq!(p_nv.len(), 142);
+        let mut rom = vec![0x71u8; 0x10];
+        rom.extend_from_slice(&p);
+        rom.push(0x71);
+        let mut vm_io = FakeIo::new();
+        let mut vm = Vm::new(&rom, &mut vm_io, None, None, None);
+        vm.run(0x10).unwrap();
+        for (addr, val) in [
+            (EN_SW_OVERRIDE, 1), (OPT_TPC_DISABLE, 0),
+            (OPT_GPC_DISABLE, 0), (OPT_GPC_DISABLE_CP, 0),
+            (OPT_TPC_DISABLE_CP, 0), (OPT_PES_DISABLE, 2),
+            (OPT_PES_DISABLE_CP, 2),
+        ] {
+            assert_eq!(*vm_io.regs.borrow().get(&addr).unwrap(), val, "reg {addr:#x}");
+        }
+        assert!(!vm_io.regs.borrow().contains_key(&UNLOCK_SHADOWS[0]),
+                "GP100 read-only 0x211f8 shadow must not be written");
+        for i in 1..8 {
+            assert_eq!(*vm_io.regs.borrow().get(&UNLOCK_SHADOWS[i]).unwrap(), stock.shadows[i]);
+        }
+
+        let mut rb = FakeIo::new();
+        rb.wr32(EN_SW_OVERRIDE, 1);
+        rb.wr32(OPT_TPC_DISABLE, 0);
+        rb.wr32(OPT_GPC_DISABLE, 0);
+        rb.wr32(OPT_GPC_DISABLE_CP, 0);
+        rb.wr32(OPT_TPC_DISABLE_CP, 0);
+        rb.wr32(OPT_PES_DISABLE, 2);
+        rb.wr32(OPT_PES_DISABLE_CP, 2);
+        rb.wr32(STATUS_OPT_GPC, 0);
+        rb.wr32(OPT_NVENC_DISABLE, 0);
+        rb.wr32(STATUS_OPT_NVENC, 0);
+        for g in 0..6u32 {
+            rb.wr32(STATUS_OPT_TPC_GPC0 + 4 * g, 0);
+            rb.wr32(STATUS_OPT_PES_GPC0 + 4 * g, if g == 0 { 2 } else { 0 });
+            rb.wr32(GPC_FS_BASE + g * GPC_FS_STRIDE + GPC_FS_OFF, 0x0004_0005);
+        }
+        rb.wr32(PMC_ENABLE, 0x1000);
+        rb.wr32(FUSECTRL, 0xC004_0000);
+        rb.wr32(PTOP_SCRATCH1, 2);
+        for i in 1..8 {
+            rb.wr32(UNLOCK_SHADOWS[i], stock.shadows[i]);
+        }
+        rb.wr32(UNLOCK_SHADOWS[0], 0xBADF_5040); // documented poison, skipped
+        assert!(readback_verify(&mut rb, &stock, &plan, &geom, 1).is_empty());
+        rb.wr32(OPT_PES_DISABLE, 0); // clearing an unreleased PES must fail
+        assert!(!readback_verify(&mut rb, &stock, &plan, &geom, 1).is_empty());
+    }
+
+    #[test]
+    fn gp100_whole_gpc_gpu1_plan_payload_and_refusals() {
+        // GPU1 (60/60 SM): OPT_GPC_DISABLE=0x4 (GPC2 full), TPC=0x00007c01,
+        // TPC_CP=0x00007c00 (subset), PES=0x30, PES_CP=0x30; GPC5 floorswept.
+        let geom = unlock_die(0x130).unwrap();
+        let stock = gp100_geom_stock(
+            0x4, 0x4, 0x0000_7c01, 0x0000_7c00, 0x30, 0x30, 0x4,
+            [1, 0, 0x1f, 0, 0, 0], [0, 0, 3, 0, 0, 0],
+            [Some(0x40004), Some(0x40005), Some(0x40005),
+             Some(0x40005), Some(0x40005), None],
+        );
+        let plan = unlock_plan(&stock, &geom).unwrap();
+        assert_eq!(plan.released_tpcs, 6);
+        assert_eq!(plan.expected_status, vec![0; 6]);
+        assert_eq!(
+            plan.expected_gpc_fs,
+            vec![Some(0x40005), Some(0x40005), Some(0x40005),
+                 Some(0x40005), Some(0x40005), None]
+        );
+        assert!(plan.surface_payload);
+        let gp = plan.gpc_release.as_ref().unwrap();
+        assert_eq!(gp.released_gpcs, 0x4);
+        assert_eq!(gp.released_pes, 0x30);
+        assert_eq!(gp.opt_gpc_disable_after, 0);
+        assert_eq!(gp.opt_gpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_tpc_disable_cp_after, 0);
+        assert_eq!(gp.opt_pes_disable_after, 0);
+        assert_eq!(gp.opt_pes_disable_cp_after, 0);
+        assert_eq!(gp.expected_status_gpc, 0);
+        assert_eq!(gp.expected_status_pes, vec![0; 6]);
+
+        // Partial --pascal-release-mask stays TPC-only but GP100 still uses
+        // the surface payload so GPC/PES stock values are restored and the
+        // CP mirror is kept consistent.
+        let partial = unlock_plan_release(&stock, &geom, Some(0x1)).unwrap();
+        assert_eq!(partial.released_tpcs, 1);
+        assert!(partial.surface_payload);
+        let pgp = partial.gpc_release.as_ref().unwrap();
+        assert_eq!(pgp.released_gpcs, 0);
+        assert_eq!(pgp.opt_gpc_disable_after, 0x4);
+        assert_eq!(pgp.opt_pes_disable_after, 0x30);
+        assert_eq!(pgp.expected_status_gpc, 0x4);
+        assert_eq!(partial.expected_status[2], 0x1f);
+
+        let expect_err = |s: &Stock, needle: &str| {
+            let e = unlock_plan(s, &geom).unwrap_err();
+            assert!(e.0.contains(needle), "want {needle:?} in {:?}", e.0);
+        };
+        // CP mirrors: extra bits are refused; subsets (above) are accepted.
+        let mut s = stock.clone();
+        s.gpc_surface.as_mut().unwrap().gpc_disable_cp = 0x24;
+        expect_err(&s, "OPT_GPC_DISABLE_CP");
+        let mut s = stock.clone();
+        s.gpc_surface.as_mut().unwrap().tpc_disable_cp = 0x0001_7c00;
+        expect_err(&s, "OPT_TPC_DISABLE_CP");
+        let mut s = stock.clone();
+        s.gpc_surface.as_mut().unwrap().pes_disable_cp = 0x70;
+        expect_err(&s, "OPT_PES_DISABLE_CP");
+        // Status must agree with the disable masks for every GPC on GP100.
+        let mut s = stock.clone();
+        s.gpc_surface.as_mut().unwrap().status_opt_gpc = 0;
+        expect_err(&s, "STATUS_OPT_GPC");
+        let mut s = stock.clone();
+        s.status_opt_tpc[2] = 0;
+        expect_err(&s, "STATUS_OPT_TPC_GPC2");
+        let mut s = stock.clone();
+        s.gpc_surface.as_mut().unwrap().status_opt_pes[2] = 0;
+        expect_err(&s, "STATUS_OPT_PES_GPC2");
+        // DEFECTIVE bits block the corresponding releases.
+        let mut s = stock.clone();
+        s.gpc_surface.as_mut().unwrap().gpc_defective = 0x4;
+        expect_err(&s, "OPT_GPC_DEFECTIVE");
+        let mut s = stock.clone();
+        s.gpc_surface.as_mut().unwrap().pes_defective = 0x30;
+        expect_err(&s, "OPT_PES_DEFECTIVE");
+        let mut s = stock.clone();
+        s.opt_tpc_defective = 1;
+        expect_err(&s, "OPT_TPC_DEFECTIVE");
     }
 
     #[test]
@@ -1582,7 +3255,7 @@ mod tests {
 use crate::{
     bdf_str, capture_parent_fpb_snapshots, dev_id_from, disable_device_for_ovr_race,
     discover_gpus, driver_class_key, ecam_config_window, ecam_rescue_card, ensure_driver,
-    gpu_id_matches_select, hklm_string, parent_chain_bdfs, pnp_devnode_status_by_id,
+    gpu_matches_select, hklm_string, parent_chain_bdfs, pnp_devnode_status_by_id,
     pnp_problem_is_disabled, read_pci_cfg_view, reenable_device_if_disabled,
     require_admin_or_borrowed, tag, walk_candidates, wide, green, Gpu, PhysWindow,
     HKEY_LOCAL_MACHINE, KEY_WRITE,
@@ -1624,8 +3297,14 @@ pub struct PascalUnlockConfig {
     pub ram_group: Option<usize>,
     pub force_multi_tpc: bool,
     pub release_mask: Option<u32>,
+    /// Human-readable TPC selectors (e.g. `GPC0,TPC1`); mutually exclusive
+    /// with `release_mask`. Resolved against the die geometry in run_standalone.
+    pub release_tpcs: Vec<(usize, usize)>,
+    /// Optional raw BIP3 payload file (falcgen bip3-gen --out). When set it
+    /// replaces the built-in payload builder; single-pass only.
+    pub payload_file: Option<String>,
     pub payload_mode: String,
-    pub phase: Option<String>, // registry lane: "probe" (default) | "capture"
+    pub phase: Option<String>, // registry/romoverride lane: "arm" (default) | "auto-apply"
 }
 
 struct WinIo<'w, 'd> {
@@ -2091,6 +3770,48 @@ fn pmu_dmem_read(
     Ok(out)
 }
 
+/// Read IMEM through the Falcon host data port. Per-dword pointer writes
+/// (no auto-increment dependency): IMEMC holds the byte address (OFFS[7:2]
+/// + BLK[15:8]) plus SECURE bit28 for the secure bank; IMEMD reads the word.
+fn pmu_imem_read(
+    win: &PhysWindow,
+    start: u32,
+    len: u32,
+    secure: bool,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(len as usize);
+    let sec = if secure { 0x1000_0000 } else { 0 };
+    let mut off = start;
+    while off < start + len {
+        win.write32(PMU_IMEMC, off | sec);
+        let v = win.read32(PMU_IMEMD);
+        out.extend_from_slice(&v.to_le_bytes());
+        off += 4;
+    }
+    Ok(out)
+}
+
+/// Canonical Falcon IMEM readback: set CODE_INDEX address + READ_AUTOINCR
+/// (bit25) once, then stream CODE reads. Kept alongside the pointer-per-word
+/// method because some Falcon revisions only advance/return data with AINCR.
+fn pmu_imem_read_aincr(
+    win: &PhysWindow,
+    start: u32,
+    len: u32,
+    secure: bool,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(len as usize);
+    let sec = if secure { 0x1000_0000 } else { 0 };
+    win.write32(PMU_IMEMC, start | sec | 0x0200_0000);
+    let mut off = 0;
+    while off < len {
+        let v = win.read32(PMU_IMEMD);
+        out.extend_from_slice(&v.to_le_bytes());
+        off += 4;
+    }
+    Ok(out)
+}
+
 fn pmu_dmem_find_marker(
     win: &PhysWindow,
     enc: Option<(u32, u32)>,
@@ -2363,6 +4084,94 @@ impl Drop for AudioGuard {
     fn drop(&mut self) {
         self.restore();
     }
+}
+
+/// Shared pre-SBR disable path (PR #665): mitigate HDMI audio siblings,
+/// disable the GPU through PnP, and require problem code 22 before any reset.
+/// An already-disabled GPU (problem 22) is accepted as-is for the reset.
+fn disable_gpu_for_bus_reset(
+    gpu: &Gpu,
+    bdf: (u32, u32, u32),
+    audio: &mut AudioGuard,
+) -> Result<(), String> {
+    let already_disabled = pnp_devnode_status_by_id(&gpu.id)
+        .map_or(false, |(_st, prob)| pnp_problem_is_disabled(prob));
+    if already_disabled {
+        println!("  pnp: GPU already problem code 22 (disabled) - skipping disable for SBR");
+        return Ok(());
+    }
+    // PR #665: Windows Audio can hold the HDMI-audio sibling function and
+    // block GPU disable. Mitigate the sibling(s)/Audiosrv BEFORE pnputil
+    // disable-device, then require GPU problem code 22 after the disable.
+    let audio_ids = sibling_audio_device_ids(bdf);
+    if !audio_ids.is_empty() {
+        let mut failed: Vec<String> = Vec::new();
+        for id in &audio_ids {
+            let already = crate::pnp_devnode_status_by_id(id)
+                .map_or(false, |(_st, prob)| crate::pnp_problem_is_disabled(prob));
+            if already {
+                println!("  audio: sibling HDMI audio {id} was already disabled (left as-is)");
+                continue;
+            }
+            match try_pnp_disable(id) {
+                Ok(()) => {
+                    println!("  audio: disabled sibling HDMI audio {id}");
+                    audio.disabled.push(id.clone());
+                }
+                Err(e) => {
+                    println!("  audio: HDMI audio is in use ({id}): {e}");
+                    failed.push(id.clone());
+                }
+            }
+        }
+        if !failed.is_empty() {
+            if audiosrv_stop() {
+                println!("  audio: paused Windows Audio (Audiosrv) for the reset window");
+                audio.audiosrv_stopped = true;
+                for id in &failed {
+                    match try_pnp_disable(id) {
+                        Ok(()) => {
+                            println!("  audio: disabled sibling HDMI audio {id} after pausing Audiosrv");
+                            audio.disabled.push(id.clone());
+                        }
+                        Err(e) => println!(
+                            "  audio: WARNING: sibling {id} still enabled after pausing Audiosrv ({e}); \
+                             continuing because the GPU reports problem code 22"
+                        ),
+                    }
+                }
+            } else {
+                println!(
+                    "  audio: WARNING: Windows Audio could not be paused; HDMI audio sibling \
+                     remains enabled (GPU is problem code 22; reset proceeds)"
+                );
+            }
+        }
+    }
+    match disable_device_for_ovr_race(&gpu.id) {
+        Ok((st, prob)) => println!("  pnp: disabled (status={st:#010x} problem={prob})"),
+        Err(e) => return Err(e),
+    }
+    // PR #665: never reset the GPU while Windows still has it enabled
+    // (problem code must be 22 / CM_PROB_DISABLED). Poll briefly, refuse otherwise.
+    let mut disabled = false;
+    for _ in 0..40 {
+        if let Some((_st, prob)) = pnp_devnode_status_by_id(&gpu.id) {
+            if pnp_problem_is_disabled(prob) {
+                disabled = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !disabled {
+        return Err(
+            "GPU does not report problem code 22 (disabled) after pnputil - \
+             refusing to reset while the driver may still be attached"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Locate the PCI Express capability in a bridge's 4 KiB config window.
@@ -3167,6 +4976,18 @@ fn read_prom(win: &PhysWindow) -> Result<Vec<u8>, String> {
 
 pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
     let t = tag("PASCAL-UNLOCK:");
+    // Validate/load a custom payload before touching the GPU (read-only or
+    // otherwise): malformed files fail closed with zero device access.
+    let preloaded_payload = match &cfg.payload_file {
+        Some(path) => match load_payload_file(path) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("{t} REFUSED: {e}");
+                return 2;
+            }
+        },
+        None => None,
+    };
     let (all_gpus, skipped) = match discover_gpus() {
         Ok(v) => v,
         Err(e) => {
@@ -3183,7 +5004,7 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
     }
     let mut selected: Vec<Gpu> = all_gpus;
     if let Some(filter) = select {
-        selected.retain(|g| gpu_id_matches_select(&g.id, filter));
+        selected.retain(|g| gpu_matches_select(g, filter));
         if selected.is_empty() {
             eprintln!("--select {filter:?}: no NVIDIA function matches");
             return 2;
@@ -3235,7 +5056,8 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
     let Some(geom) = unlock_die(die) else {
         eprintln!(
             "{t} REFUSED: {}: PMC_BOOT_0={boot0:#010x} die={die:#05x} has no validated \
-             per-die geometry - supported: GP102/GP104/GP106/GP107",
+             per-die geometry - topology supported: GP100/GP102/GP104/GP106/GP107/GP108 \
+             (unlock allowlist remains evidence-pinned)",
             gpu.id
         );
         return 2;
@@ -3261,6 +5083,13 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         }
         Some(_) => {}
     }
+    let release_mask_cfg = match resolve_release_mask(&geom, cfg) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{t} REFUSED: {e}");
+            return 2;
+        }
+    };
     println!(
         "{t} {} {} (10de:{devid_u16:04x}) bar0={bar0_base:#x} PMC_BOOT_0={boot0:#010x} delivery={}{}",
         gpu.id,
@@ -3272,7 +5101,21 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
     // reads BADF poison), run ONE disable-enable PnP cycle before doing any
     // device writes, then re-read the stock snapshot. Only the pre-write
     // stock snapshot is retried; nothing has been written yet.
+    let override_auto = matches!(cfg.delivery.as_str(), "registry" | "romoverride")
+        && cfg.phase.as_deref() == Some("auto-apply");
+    let hint_override_code43 = || {
+        if override_auto {
+            eprintln!(
+                "  hint: an armed override can make the Windows driver fail (code 43) before \
+                 PGRAPH initializes, so GPC_FS stays unreadable and the stock snapshot cannot \
+                 run. Restore the stock driver first with --pascal-reset-default --select <bus>, \
+                 then --pascal-phase arm, then --pascal-phase auto-apply"
+            );
+        }
+    };
+    let is_gpc_fs_err = |e: &UnlockError| e.0.contains("_FS unreadable");
     let mut preflight_retry = false;
+    let mut preflight_deadline: Option<std::time::Instant> = None;
     let stock = loop {
         let res = {
             let mut io = WinIo { win: &win };
@@ -3280,12 +5123,10 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         };
         match res {
             Ok(s) => break s,
-            Err(e)
-                if !preflight_retry
-                    && (e.0.contains("GPC0_FS unreadable")
-                        || e.0.contains("_FS unreadable")) =>
-            {
+            Err(e) if is_gpc_fs_err(&e) && !preflight_retry => {
                 preflight_retry = true;
+                preflight_deadline =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
                 eprintln!(
                     "  {t} REFUSED: {e} - running one automatic disable-enable cycle                      before starting ..."
                 );
@@ -3304,8 +5145,11 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
                 }
                 let mut healthy = false;
                 for _ in 0..50 {
-                    if let Some((_st, prob)) = crate::pnp_devnode_status_by_id(&gpu.id) {
-                        if prob == 0 {
+                    if let Some((st, prob)) = crate::pnp_devnode_status_by_id(&gpu.id) {
+                        // DN_STARTED (0x8) is required: a transient problem=0
+                        // status without it can appear while the driver is
+                        // still failing/starting and PGRAPH is not up yet.
+                        if prob == 0 && st & 0x8 != 0 {
                             healthy = true;
                             break;
                         }
@@ -3314,9 +5158,10 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
                 }
                 if !healthy {
                     eprintln!(
-                        "  preflight: GPU did not reach problem=0 after enable ({}); refusing",
+                        "  preflight: GPU did not reach problem=0 WITH DN_STARTED after enable ({}); refusing",
                         crate::pnp_state_desc(crate::pnp_devnode_status_by_id(&gpu.id))
                     );
+                    hint_override_code43();
                     eprintln!("{t} REFUSED: {e}");
                     return 2;
                 }
@@ -3352,7 +5197,48 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
                 );
                 continue;
             }
+            Err(e)
+                if is_gpc_fs_err(&e)
+                    && preflight_deadline
+                        .map_or(false, |d| std::time::Instant::now() < d) =>
+            {
+                // The PnP enable can return before the display driver finishes
+                // bringing PGRAPH up. Poll the read-only stock snapshot for up
+                // to 10 s before falling back; nothing has been written yet.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            }
+            Err(e) if is_gpc_fs_err(&e) && preflight_retry => {
+                // Still gated after the PnP cycle + wait. On non-surface dies
+                // (GP102/GP106/GP107/GP108) GPC_FS is purely a readback
+                // expectation: derive it from OPT_TPC_DISABLE + geometry and
+                // verify the real aperture later once the driver powers
+                // PGRAPH. Surface dies keep the fail-closed dead-aperture
+                // policy.
+                let lenient = {
+                    let mut io = WinIo { win: &win };
+                    stock_snapshot_ex(&mut io, &geom, true)
+                };
+                match lenient {
+                    Ok(s) => {
+                        let pmc = win.read32(PMC_ENABLE);
+                        println!(
+                            "  WARNING: PGRAPH still gated after the disable-enable cycle (PMC_ENABLE={pmc:#010x}); GPC_FS unreadable - deriving expected readback values from OPT_TPC_DISABLE/geometry; real GPC_FS verification deferred until the driver brings PGRAPH up"
+                        );
+                        break s;
+                    }
+                    Err(e2) => {
+                        hint_override_code43();
+                        eprintln!("{t} REFUSED: {e2}");
+                        if e2.0 != e.0 {
+                            eprintln!("  (first pass error: {e})");
+                        }
+                        return 2;
+                    }
+                }
+            }
             Err(e) => {
+                hint_override_code43();
                 eprintln!("{t} REFUSED: {e}");
                 return 2;
             }
@@ -3366,12 +5252,53 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         fmt_opt(stock.opt_nvenc_disable), fmt_opt(stock.opt_nvenc_defective),
         fmt_opt(stock.status_opt_nvenc)
     );
+    if let Some(s) = &stock.gpc_surface {
+        println!(
+            "  stock(gpc): OPT_GPC_DISABLE={:#x} OPT_GPC_DISABLE_CP={:#x} OPT_TPC_DISABLE_CP={:#x} \
+             OPT_PES_DISABLE={:#x} OPT_PES_DISABLE_CP={:#x} OPT_GPC_DEFECTIVE={:#x} \
+             OPT_PES_DEFECTIVE={:#x} STATUS_OPT_GPC={:#x} STATUS_OPT_PES={:?}",
+            s.gpc_disable,
+            s.gpc_disable_cp,
+            s.tpc_disable_cp,
+            s.pes_disable,
+            s.pes_disable_cp,
+            s.gpc_defective,
+            s.pes_defective,
+            s.status_opt_gpc,
+            s.status_opt_pes
+        );
+    }
+    if geom.skip_readonly_jtagkey_shadow {
+        if stock.jtagkey_shadow_poison {
+            println!(
+                "  note: GP100 OPT_JTAGKEY_ACC_DIS shadow 0x211f8 reads 0xbadf5040 \
+                 [PRIV_VIOLATION] at L0 (R--4R read-only fused bit, no shadow write). \
+                 The payload omits this one shadow write and readback cannot verify it; \
+                 the other seven shadows are restored/verified. GP100/P100 zero-sense \
+                 physical validation is still pending."
+            );
+        } else {
+            println!(
+                "  note: GP100 OPT_JTAGKEY_ACC_DIS shadow 0x211f8 is R--4R read-only; \
+                 payload omits its write and readback verifies it stays unchanged."
+            );
+        }
+    }
     println!(
         "  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof - full-load per-SM \
          validation is the holder's responsibility"
     );
-    let release_mask = cfg.release_mask.unwrap_or(stock.opt_tpc_disable);
-    let plan = match unlock_plan_release(&stock, &geom, cfg.release_mask) {
+    let release_mask = release_mask_cfg.unwrap_or(stock.opt_tpc_disable);
+    if !cfg.release_tpcs.is_empty() {
+        let sels = cfg
+            .release_tpcs
+            .iter()
+            .map(|(g, t)| format!("GPC{g}.TPC{t}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("  plan: selected TPC(s) {sels} -> release mask {release_mask:#x}");
+    }
+    let plan = match unlock_plan_release(&stock, &geom, release_mask_cfg) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{t} REFUSED: {e}");
@@ -3379,16 +5306,65 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         }
     };
     let opt_tpc_after = stock.opt_tpc_disable & !release_mask;
+    let active_tpcs_after: u32 = geom
+        .widths
+        .iter()
+        .enumerate()
+        .map(|(g, &w)| w as u32 - plan.expected_status[g].count_ones())
+        .sum();
+    let active_sms_after = active_tpcs_after * geom.sm_per_tpc;
     println!(
-        "  plan: release {} TPC (mask {:#x}, OPT_TPC_DISABLE after {:#x}) -> STATUS_OPT_TPC_GPC={:?} GPC_FS={:?}",
-        plan.released_tpcs, release_mask, opt_tpc_after, plan.expected_status, plan.expected_gpc_fs
+        "  plan: release {} TPC (mask {:#x}, OPT_TPC_DISABLE after {:#x}) -> STATUS_OPT_TPC_GPC={:?} \
+         GPC_FS={:?}; expect {} TPC / {} SM active ({} SM/TPC, {} cores/SM -> {} cores)",
+        plan.released_tpcs,
+        release_mask,
+        opt_tpc_after,
+        plan.expected_status,
+        plan.expected_gpc_fs,
+        active_tpcs_after,
+        active_sms_after,
+        geom.sm_per_tpc,
+        geom.cores_per_sm,
+        active_sms_after * geom.cores_per_sm
     );
+    if let Some(gp) = &plan.gpc_release {
+        if gp.released_gpcs != 0 {
+            println!(
+                "  plan: whole-GPC release mask {:#x} (PES {:#x}) -> OPT_GPC_DISABLE after {:#x} \
+                 (CP {:#x}) OPT_TPC_DISABLE_CP after {:#x} OPT_PES_DISABLE after {:#x} \
+                 (CP {:#x}) STATUS_OPT_GPC after {:#x} STATUS_OPT_PES after {:?}",
+                gp.released_gpcs,
+                gp.released_pes,
+                gp.opt_gpc_disable_after,
+                gp.opt_gpc_disable_cp_after,
+                gp.opt_tpc_disable_cp_after,
+                gp.opt_pes_disable_after,
+                gp.opt_pes_disable_cp_after,
+                gp.expected_status_gpc,
+                gp.expected_status_pes
+            );
+        } else if stock.gpc_surface.as_ref().map_or(false, |s| s.gpc_disable != 0) {
+            println!(
+                "  plan: OPT_GPC_DISABLE={:#x} but no whole-GPC release applied (partial mask or \
+                 inconsistent stock cut) - GPC stays fuse-disabled",
+                stock.gpc_surface.as_ref().map_or(0, |s| s.gpc_disable)
+            );
+        }
+    }
     println!(
         "  plan: NVENC release mask {:#x} -> OPT_NVENC_DISABLE after {} STATUS_OPT_NVENC after {}",
         plan.nvenc_release,
         fmt_opt(plan.opt_nvenc_after),
         fmt_opt(plan.expected_status_nvenc)
     );
+    if plan.nvenc_release != 0 {
+        println!(
+            "  note: NVENC release requested - replay/full uses PR #674 two-pass XVE SW_RESET \
+             automation; non-replay or diagnostic payload modes stay single-pass and must not \
+             claim NVENC1 from STATUS_OPT_NVENC=0 alone. NEVER write XVE GPU_RESET \
+             (PCI config 0x700 bit0: hangs the host, PR #630)."
+        );
+    }
     if stock.opt_nvenc_disable.unwrap_or(0) & 0x3 != 0 && plan.nvenc_release == 0 {
         println!(
             "  note: OPT_NVENC_DISABLE is nonzero but no NVENC bit is released (defect-marked or unreadable snapshot) - leaving NVENC untouched"
@@ -3471,100 +5447,151 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         }
     };
     let opt_nvenc_after = if plan.nvenc_release > 0 { plan.opt_nvenc_after } else { None };
-    let payload = match diagnostic_payload(
-        &cfg.payload_mode,
-        &stock.shadows,
-        opt_tpc_after,
-        opt_nvenc_after,
-    ) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{t} REFUSED: {e}");
-            return 2;
-        }
+    let gpc_values = if plan.surface_payload {
+        plan.gpc_release.as_ref().map(|g| GpcReleaseValues {
+            opt_gpc_disable: g.opt_gpc_disable_after,
+            opt_tpc_disable: plan.opt_tpc_after,
+            opt_gpc_disable_cp: g.opt_gpc_disable_cp_after,
+            opt_tpc_disable_cp: g.opt_tpc_disable_cp_after,
+            opt_pes_disable: g.opt_pes_disable_after,
+            opt_pes_disable_cp: g.opt_pes_disable_cp_after,
+            opt_nvenc_disable: opt_nvenc_after,
+        })
+    } else {
+        None
     };
-    println!("  payload mode: {} ({} B)", cfg.payload_mode, payload.len());
-    let (patched, prep) = match patch_image_with_payload(&rom, &stock, cfg.entry, rgc, &payload) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("{t} REFUSED: {e}");
-            return 2;
-        }
-    };
-    println!(
-        "  patch: entry={:#x} entry-call={:#x} (displaced call target {:#x}, payload runs before stock main) payload={} B / {} chunk(s); checksums repaired={}; stock {} steps -> patched {} steps",
-        prep.entry,
-        prep.entry_call,
-        prep.orig_entry_target,
-        prep.payload_len,
-        prep.chunks,
-        prep.checksums_repaired,
-        prep.stock_steps,
-        prep.patched_steps
-    );
-    {
-        let spans: Vec<String> = prep
-            .patch_spans
-            .iter()
-            .map(|(s, e)| format!("{s:#x}..{e:#x}"))
-            .collect();
-        println!("  patch chunks: {}", spans.join(" "));
-    }
-    let mut hist: Vec<(&str, usize)> = prep.histogram.iter().map(|(k, v)| (*k, *v)).collect();
-    hist.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
-    let top: Vec<String> = hist.iter().take(8).map(|(k, c)| format!("{k}={c}")).collect();
-    println!("  histogram: {}", top.join(" "));
-    // PMU upload/run plan (PR #653/#665 real vehicle: nouveau gm200_devinit_post).
-    // Validate everything before touching the device; dry-run stops after this.
-    let pmu = match pmu_upload_plan(&patched, prep.entry) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{t} REFUSED: PMU upload plan: {e}");
-            return 2;
-        }
-    };
-    if !pmu.contains(prep.entry_call, 3) {
-        eprintln!(
-            "{t} REFUSED: patched entry CALL {:#x} is outside the uploaded boot-scripts blob \
-             {:#x}..{:#x}",
-            prep.entry_call,
-            pmu.scripts_addr,
-            pmu.scripts_addr + pmu.scripts_len
+    if let Some(path) = &cfg.payload_file {
+        println!(
+            "  note: --pascal-payload-file {path} replaces the generated payload; the release \
+             plan/read-back gates and FUSECTRL/fuse checks still apply (single-pass only)"
         );
-        return 2;
-    }
-    for (s, e) in &prep.patch_spans {
-        if !pmu.contains(*s, e - s) {
-            eprintln!(
-                "{t} REFUSED: patch span {s:#x}..{e:#x} is outside the uploaded boot-scripts \
-                 blob {:#x}..{:#x} - PMU would never execute it",
-                pmu.scripts_addr,
-                pmu.scripts_addr + pmu.scripts_len
+        if gpc_values.is_some() {
+            println!(
+                "  note: plan expects whole-GPC surface writes (GPC/PES/CP); the custom payload \
+                 must include them or readback will report mismatches"
             );
-            return 2;
         }
     }
-    println!(
-        "  pmu: app 0x04 boot={} B code={} B data={} B init_pmu={:#x} args_pmu={:#x}; \
-         tables={} B @{:#x}; scripts={} B @{:#x}; preos={}; upload writes devinit={} preos={} total={} \
-         (writes only; falcon reset/read/poll not counted, so not directly comparable to PR step counts)",
-        pmu.app.boot_size,
-        pmu.app.code_size,
-        pmu.app.data_size,
-        pmu.app.init_addr_pmu,
-        pmu.app.args_addr_pmu,
-        pmu.tables_len,
-        pmu.tables_addr,
-        pmu.scripts_len,
-        pmu.scripts_addr,
-        pmu.preos
-            .as_ref()
-            .map(|p| format!("0x01 ({} B)", p.boot_size + p.code_size + p.data_size))
-            .unwrap_or_else(|| "absent".to_string()),
-        pmu.devinit_writes,
-        pmu.preos_writes,
-        pmu.devinit_writes + pmu.preos_writes
-    );
+    if gpc_values.is_some() && cfg.payload_mode != "full" && cfg.payload_file.is_none() {
+        eprintln!(
+            "  note: --pascal-payload-mode {} is a diagnostic mode and omits the GPC/PES/CP \
+             writes; readback will report mismatches",
+            cfg.payload_mode
+        );
+    }
+    // PR #674: clearing OPT_NVENC_DISABLE with only one DEVINIT pass leaves
+    // NVENC1 floorswept (0xbadf1301). The replay lane therefore uses the
+    // verified two-pass shape: pass 1 = zero-sense + NVENC + shadow restore;
+    // Host XVE SW_RESET (preserves EN_SW/OPT/shadows); pass 2 = final
+    // GPC/TPC/PES/CP/NVENC writes with NO zero-sense. Both pass images get
+    // their own probe/final trailer oracle before any final upload runs, so
+    // the preserving SW_RESET never has to reset the card back to cold.
+    let two_pass = cfg.payload_file.is_none()
+        && cfg.delivery == "replay"
+        && cfg.payload_mode == "full"
+        && plan.nvenc_release != 0;
+    if plan.nvenc_release != 0 && !two_pass {
+        if cfg.payload_file.is_some() {
+            println!(
+                "  NOTE: --pascal-payload-file is single-pass; PR #674 shows NVENC1 needs the \
+                 replay two-pass XVE SW_RESET. TPC/GPC unlock readback remains valid; do not \
+                 claim NVENC1 from STATUS_OPT_NVENC=0 alone."
+            );
+        } else {
+            println!(
+                "  NOTE: --pascal-delivery {} / payload-mode {} is single-pass; PR #674 shows \
+                 NVENC1 needs the replay two-pass XVE SW_RESET (run --pascal-delivery replay with \
+                 full payload mode). TPC/GPC unlock readback remains valid; do not claim NVENC1 \
+                 from STATUS_OPT_NVENC=0 alone.",
+                cfg.delivery, cfg.payload_mode
+            );
+        }
+    }
+    let mut pass2_image: Option<(Vec<u8>, PatchReport, PmuPlan)> = None;
+    let (patched, prep, pmu) = if two_pass {
+        let nv_after = match plan.opt_nvenc_after {
+            Some(v) => v,
+            None => {
+                eprintln!("{t} REFUSED: two-pass NVENC release without expected OPT_NVENC_DISABLE");
+                return 2;
+            }
+        };
+        let p1 = unlock_payload_bytes_two_pass_stage1(
+            &stock.shadows,
+            nv_after,
+            stock.jtagkey_shadow_skipped,
+        );
+        let p2 = unlock_payload_bytes_two_pass_stage2(
+            opt_tpc_after,
+            gpc_values.as_ref(),
+            Some(nv_after),
+        );
+        println!(
+            "  payload mode: two-pass XVE SW_RESET (pass1 {} B: zero-sense+NVENC+shadows; \
+             pass2 {} B: final OPT writes, no zero-sense)",
+            p1.len(), p2.len()
+        );
+        let img1 = match prepare_replay_image(
+            &t, "pass1", &rom, &stock, cfg.entry, rgc, &p1, true,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{t} REFUSED: {e}");
+                return 2;
+            }
+        };
+        let img2 = match prepare_replay_image(
+            &t, "pass2", &rom, &stock, cfg.entry, rgc, &p2, true,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{t} REFUSED: {e}");
+                return 2;
+            }
+        };
+        pass2_image = Some(img2);
+        img1
+    } else {
+        let payload = if let Some(p) = preloaded_payload {
+            let path = cfg.payload_file.as_deref().unwrap_or("?");
+            let mut h = Sha256::new();
+            h.update(&p);
+            let digest = h.finalize();
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            println!(
+                "  payload mode: custom file {path} ({} B, sha256 {hex})",
+                p.len()
+            );
+            p
+        } else {
+            match diagnostic_payload(
+                &cfg.payload_mode,
+                &stock.shadows,
+                opt_tpc_after,
+                opt_nvenc_after,
+                gpc_values.as_ref(),
+                stock.jtagkey_shadow_skipped,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{t} REFUSED: {e}");
+                    return 2;
+                }
+            }
+        };
+        if cfg.payload_file.is_none() {
+            println!("  payload mode: {} ({} B)", cfg.payload_mode, payload.len());
+        }
+        match prepare_replay_image(
+            &t, "single", &rom, &stock, cfg.entry, rgc, &payload, true,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{t} REFUSED: {e}");
+                return 2;
+            }
+        }
+    };
     let trailer_off = match cfg
         .trailer_off
         .or_else(|| find_trailer(&patched, prep.entry, rgc))
@@ -3578,15 +5605,37 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         }
     };
     if let Err(e) = validate_trailer_location(&patched, trailer_off, &pmu, &prep.patch_spans) {
-        eprintln!("{t} REFUSED: trailer location: {e}");
+        eprintln!("{t} REFUSED: trailer location (pass1): {e}");
         return 2;
+    }
+    if let Some((p2, prep2, pmu2)) = &pass2_image {
+        let t2 = cfg
+            .trailer_off
+            .or_else(|| find_trailer(p2, prep2.entry, rgc));
+        if t2 != Some(trailer_off) {
+            eprintln!(
+                "{t} REFUSED: pass2 trailer offset {t2:?} != pass1 {trailer_off:#x}"
+            );
+            return 2;
+        }
+        if let Err(e) =
+            validate_trailer_location(p2, trailer_off, pmu2, &prep2.patch_spans)
+        {
+            eprintln!("{t} REFUSED: trailer location (pass2): {e}");
+            return 2;
+        }
     }
     let mut stock_trailer = [0u8; 48];
     stock_trailer.copy_from_slice(&rom[trailer_off..trailer_off + 48]);
     println!(
         "  oracle: trailer @{trailer_off:#x} (48 B, stock {}..); replay uses SBR#1 probe \
-         (mailbox 0x7000) -> PMU DMEM BRSS+0x24/+0x44 H0/H1 capture -> SBR#2 final upload",
-        stock_trailer[..8].iter().map(|b| format!("{b:02x}")).collect::<String>()
+         (mailbox 0x7000) -> PMU DMEM BRSS+0x24/+0x44 H0/H1 capture -> SBR#2 final upload{}",
+        stock_trailer[..8].iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        if pass2_image.is_some() {
+            "; two-pass probes both images cold, then final pass1 -> XVE SW_RESET -> final pass2"
+        } else {
+            ""
+        }
     );
     if cfg.dry {
         println!("  dry-run: plan validated - no GPU writes, no GPU reset (transport setup only)");
@@ -3609,13 +5658,96 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
             trailer_off,
             &prep,
             rgc,
+            pass2_image
+                .as_ref()
+                .map(|(p, pr, pm)| (p.as_slice(), pr, pm)),
         ),
-        "registry" => run_registry(drv.as_ref(), gpu, &win, boot0, &patched, &prep, &rom, rgc, cfg),
+        "registry" => run_registry(
+            drv.as_ref(), gpu, &win, boot0, bar0_base, &patched, &prep, &pmu, &rom, rgc,
+            &stock, &plan, &geom, cfg,
+        ),
+        "romoverride" => run_romoverride(
+            drv.as_ref(), gpu, &win, boot0, bar0_base, &patched, &prep, &pmu, &rom, rgc,
+            &stock, &plan, &geom, cfg,
+        ),
         other => {
-            eprintln!("{t} REFUSED: unknown --pascal-delivery {other:?} (replay|registry)");
+            eprintln!("{t} REFUSED: unknown --pascal-delivery {other:?} (replay|registry|romoverride)");
             2
         }
     }
+}
+
+/// Build one replay image (patch payload into a synthetic-free stock ROM,
+/// validate PMU upload bounds, print the plan). Used for the single-pass
+/// image and both PR #674 two-pass images.
+fn prepare_replay_image(
+    t: &str,
+    label: &str,
+    rom: &[u8],
+    stock: &Stock,
+    entry: Option<usize>,
+    rgc: usize,
+    payload: &[u8],
+    print: bool,
+) -> Result<(Vec<u8>, PatchReport, PmuPlan), String> {
+    let (patched, prep) = patch_image_with_payload(rom, stock, entry, rgc, payload)
+        .map_err(|e| format!("{label} patch: {}", e.0))?;
+    if print {
+        println!(
+            "  patch[{label}]: entry={:#x} entry-call={:#x} (displaced call target {:#x}, payload runs before stock main) payload={} B / {} chunk(s); checksums repaired={}; stock {} steps -> patched {} steps",
+            prep.entry, prep.entry_call, prep.orig_entry_target, prep.payload_len,
+            prep.chunks, prep.checksums_repaired, prep.stock_steps, prep.patched_steps
+        );
+        let spans: Vec<String> = prep
+            .patch_spans
+            .iter()
+            .map(|(s, e)| format!("{s:#x}..{e:#x}"))
+            .collect();
+        println!("  patch[{label}] chunks: {}", spans.join(" "));
+        let mut hist: Vec<(&str, usize)> = prep.histogram.iter().map(|(k, v)| (*k, *v)).collect();
+        hist.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+        let top: Vec<String> = hist.iter().take(8).map(|(k, c)| format!("{k}={c}")).collect();
+        println!("  histogram[{label}]: {}", top.join(" "));
+    }
+    let pmu = pmu_upload_plan(&patched, prep.entry)
+        .map_err(|e| format!("{label} PMU upload plan: {e}"))?;
+    if !pmu.contains(prep.entry_call, 3) {
+        return Err(format!(
+            "{label}: patched entry CALL {:#x} is outside the uploaded boot-scripts blob \
+             {:#x}..{:#x}",
+            prep.entry_call,
+            pmu.scripts_addr,
+            pmu.scripts_addr + pmu.scripts_len
+        ));
+    }
+    for (s, e) in &prep.patch_spans {
+        if !pmu.contains(*s, e - s) {
+            return Err(format!(
+                "{label}: patch span {s:#x}..{e:#x} is outside the uploaded boot-scripts \
+                 blob {:#x}..{:#x} - PMU would never execute it",
+                pmu.scripts_addr,
+                pmu.scripts_addr + pmu.scripts_len
+            ));
+        }
+    }
+    if print {
+        let app = &pmu.app;
+        println!(
+            "  pmu[{label}]: app 0x04 boot={} B code={} B data={} B init_pmu={:#x} args_pmu={:#x}; \
+             tables={} B @{:#x}; scripts={} B @{:#x}; preos={}; upload writes devinit={} preos={} total={} \
+             (writes only; falcon reset/read/poll not counted)",
+            app.boot_size, app.code_size, app.data_size, app.init_addr_pmu,
+            app.args_addr_pmu, pmu.tables_len, pmu.tables_addr, pmu.scripts_len,
+            pmu.scripts_addr,
+            pmu.preos
+                .as_ref()
+                .map(|p| format!("0x01 ({} B)", p.boot_size + p.code_size + p.data_size))
+                .unwrap_or_else(|| "absent".to_string()),
+            pmu.devinit_writes, pmu.preos_writes, pmu.devinit_writes + pmu.preos_writes
+        );
+    }
+    let _ = t;
+    Ok((patched, prep, pmu))
 }
 
 /// One SBR/restore/cold-assertion cycle through the already-validated bridge.
@@ -3697,6 +5829,283 @@ fn sbr_cycle(
     Ok(())
 }
 
+/// PR #674 two-pass between-pass reset: upstream 515.50
+/// `bifDoFullChipReset_GP10X` SW_RESET path (Pascal has no FLR). Clears the
+/// valid engine bits in PMC_ENABLE, sets XP_PL_CYA_1.BLOCK_HOST2XP_HOLD_LTSSM,
+/// asserts/deasserts NV_XVE_SW_RESET (PCI config 0x718 bit0; never touches
+/// cfg 0x700/GPU_RESET), clears the hold bit, then verifies the DEVINIT
+/// scratch is cold while EN_SW_OVERRIDE/OPT/shadows persisted.
+fn xve_sw_reset_preserve(
+    t: &str,
+    gpu_id: &str,
+    win: &PhysWindow,
+    cfg_win: &PhysWindow,
+    boot0: u32,
+    stock: &Stock,
+    plan: &Plan,
+    geom: &DieGeom,
+) -> Result<(), i32> {
+    let still_disabled = pnp_devnode_status_by_id(gpu_id)
+        .map_or(false, |(_st, prob)| pnp_problem_is_disabled(prob));
+    if !still_disabled {
+        eprintln!(
+            "{t} REFUSED: GPU left problem code 22 before XVE SW_RESET (last PnP: {}) - \
+             refusing to reset while the driver may be attached",
+            crate::pnp_state_desc(pnp_devnode_status_by_id(gpu_id))
+        );
+        return Err(2);
+    }
+    const NV_XVE_SW_RESET_CFG: u32 = 0x718;
+    const NV_XVE_SW_RESET_DEFINED_MASK: u32 = 0x0fff_fff7;
+    const NV_XP_PL_CYA_1: u32 = 0x0008_c300;
+    const BLOCK_HOST2XP_HOLD_LTSSM: u32 = 1 << 4;
+    // PGRAPH|PMEDIA|CE0|CE1|CE2|PFIFO|PDISP|NVDEC|NVENC0|NVENC1|SEC
+    const PMC_ENGINE_RESET_MASK: u32 = 0x402c_d1d0;
+    let cfg700 = cfg_win.read32(0x700);
+    if cfg700 & 1 != 0 {
+        eprintln!(
+            "{t} REFUSED: PCI config 0x700 has GPU_RESET bit0 set ({cfg700:#010x}) - \
+             never touching XVE GPU_RESET"
+        );
+        return Err(2);
+    }
+    let old_pmc = win.read32(PMC_ENABLE);
+    if poison(old_pmc) {
+        eprintln!("{t} REFUSED: PMC_ENABLE unreadable before SW_RESET ({old_pmc:#010x})");
+        return Err(1);
+    }
+    let new_pmc = old_pmc & !PMC_ENGINE_RESET_MASK;
+    win.write32(PMC_ENABLE, new_pmc);
+    let _ = win.read32(PMC_ENABLE);
+    let _ = win.read32(PMC_ENABLE);
+    println!(
+        "  sw-reset: PMC_ENABLE {old_pmc:#010x} -> {new_pmc:#010x} (valid engines cleared)"
+    );
+    let cya = win.read32(NV_XP_PL_CYA_1);
+    if poison(cya) {
+        eprintln!("{t} REFUSED: XP_PL_CYA_1 unreadable ({cya:#010x})");
+        return Err(1);
+    }
+    win.write32(NV_XP_PL_CYA_1, cya | BLOCK_HOST2XP_HOLD_LTSSM);
+    let mut hold_ok = false;
+    for _ in 0..1000 {
+        let v = win.read32(NV_XP_PL_CYA_1);
+        if !poison(v) && v & BLOCK_HOST2XP_HOLD_LTSSM != 0 {
+            hold_ok = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(100));
+    }
+    if !hold_ok {
+        eprintln!(
+            "{t} REFUSED: XP_PL_CYA_1.BLOCK_HOST2XP_HOLD_LTSSM did not set ({:#010x})",
+            win.read32(NV_XP_PL_CYA_1)
+        );
+        return Err(1);
+    }
+    let sw = cfg_win.read32(NV_XVE_SW_RESET_CFG);
+    if sw & 1 != 0 {
+        eprintln!(
+            "{t} REFUSED: NV_XVE_SW_RESET already has RESET=1 ({sw:#010x}) before sequence"
+        );
+        return Err(2);
+    }
+    cfg_win.write32(NV_XVE_SW_RESET_CFG, sw | 1);
+    std::thread::sleep(std::time::Duration::from_millis(4));
+    let sw_after = cfg_win.read32(NV_XVE_SW_RESET_CFG);
+    let release = sw_after & NV_XVE_SW_RESET_DEFINED_MASK & !1;
+    cfg_win.write32(NV_XVE_SW_RESET_CFG, release);
+    std::thread::sleep(std::time::Duration::from_millis(4));
+    let sw_rb = cfg_win.read32(NV_XVE_SW_RESET_CFG);
+    if sw_rb & 1 != 0 {
+        eprintln!(
+            "{t} REFUSED: NV_XVE_SW_RESET bit0 did not clear after release ({sw_rb:#010x})"
+        );
+        return Err(1);
+    }
+    let cya2 = win.read32(NV_XP_PL_CYA_1);
+    win.write32(NV_XP_PL_CYA_1, cya2 & !BLOCK_HOST2XP_HOLD_LTSSM);
+    let cya_rb = win.read32(NV_XP_PL_CYA_1);
+    if poison(cya_rb) || cya_rb & BLOCK_HOST2XP_HOLD_LTSSM != 0 {
+        eprintln!(
+            "{t} REFUSED: XP_PL_CYA_1.BLOCK_HOST2XP_HOLD_LTSSM did not clear ({cya_rb:#010x})"
+        );
+        return Err(1);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let b0 = win.read32(0);
+    if b0 != boot0 {
+        eprintln!(
+            "{t} REFUSED: PMC_BOOT_0 {b0:#010x} != {boot0:#010x} after XVE SW_RESET"
+        );
+        return Err(1);
+    }
+    let mut bad: Vec<String> = Vec::new();
+    let scratch = win.read32(PTOP_SCRATCH1);
+    if poison(scratch) || scratch & 2 != 0 {
+        bad.push(format!(
+            "PTOP_SCRATCH1.DEVINIT_COMPLETED not cleared after SW_RESET: {scratch:#010x}"
+        ));
+    }
+    let en_sw = win.read32(EN_SW_OVERRIDE);
+    if en_sw != 1 {
+        bad.push(format!("EN_SW_OVERRIDE after SW_RESET: got {en_sw:#x} want 1"));
+    }
+    if let Some(want) = plan.opt_nvenc_after {
+        let got = win.read32(OPT_NVENC_DISABLE);
+        if got != want {
+            bad.push(format!(
+                "OPT_NVENC_DISABLE after SW_RESET: got {got:#x} want {want:#x}"
+            ));
+        }
+    }
+    let tpc = win.read32(OPT_TPC_DISABLE);
+    if tpc != stock.opt_tpc_disable {
+        bad.push(format!(
+            "OPT_TPC_DISABLE after SW_RESET: got {tpc:#x} want stock {:#x}",
+            stock.opt_tpc_disable
+        ));
+    }
+    if let Some(s) = &stock.gpc_surface {
+        for (name, addr, want) in [
+            ("OPT_GPC_DISABLE", OPT_GPC_DISABLE, s.gpc_disable),
+            ("OPT_PES_DISABLE", OPT_PES_DISABLE, s.pes_disable),
+        ] {
+            let got = win.read32(addr);
+            if got != want {
+                bad.push(format!("{name} after SW_RESET: got {got:#x} want {want:#x}"));
+            }
+        }
+    }
+    for (i, a) in UNLOCK_SHADOWS.iter().enumerate() {
+        if i == 0 && stock.jtagkey_shadow_skipped && stock.jtagkey_shadow_poison {
+            continue;
+        }
+        let got = win.read32(*a);
+        if got != stock.shadows[i] {
+            bad.push(format!(
+                "shadow {a:#x} after SW_RESET: got {got:#x} want {:#x}",
+                stock.shadows[i]
+            ));
+        }
+    }
+    let _ = geom;
+    if !bad.is_empty() {
+        for b in bad {
+            eprintln!("  SW_RESET READBACK MISMATCH: {b}");
+        }
+        return Err(1);
+    }
+    println!(
+        "  sw-reset: NV_XVE_SW_RESET released, PTOP_SCRATCH1={scratch:#x}, \
+         EN_SW/OPT_NVENC/shadows persisted (cold scratch for pass 2)"
+    );
+    Ok(())
+}
+
+/// SBR -> PMU DEVINIT probe (expect refusal 0x7000) -> capture BRSS H0/H1 ->
+/// rebuild the final image. Used once per replay image (twice for two-pass).
+#[allow(clippy::too_many_arguments)]
+fn probe_capture_final_image(
+    t: &str,
+    label: &str,
+    gpu_id: &str,
+    pwin: &PhysWindow,
+    pbdf: (u32, u32, u32),
+    cfg_win: &PhysWindow,
+    snap: &[u32],
+    did: Option<u16>,
+    win: &PhysWindow,
+    boot0: u32,
+    patched: &[u8],
+    prep: &PatchReport,
+    pmu: &PmuPlan,
+    trailer_off: usize,
+    stock_trailer: &[u8; 48],
+    rgc: usize,
+) -> Result<(Vec<u8>, PmuPlan), i32> {
+    if let Err(code) = sbr_cycle(
+        t, label, gpu_id, pwin, pbdf, cfg_win, snap, did, win, boot0,
+    ) {
+        return Err(code);
+    }
+    let mut io = WinIo { win };
+    match pmu_devinit_probe(&mut io, patched, pmu) {
+        Ok(rep) if rep.mailbox == 0x0000_7000 => println!(
+            "  oracle[{label}]: probe upload refused as expected (mailbox={:#010x} CPUCTL={:#010x}) - \
+             script did not run",
+            rep.mailbox, rep.cpuctl
+        ),
+        Ok(rep) => {
+            eprintln!(
+                "{t} REFUSED: [{label}] probe mailbox={:#010x} != expected refusal 0x7000 - unexpected PMU \
+                 trailer behavior; aborting without final upload or read-back (power-cycle)",
+                rep.mailbox
+            );
+            return Err(1);
+        }
+        Err(e) => {
+            eprintln!("  pmu probe[{label}] FAILED: {e}");
+            return Err(1);
+        }
+    }
+    let Some((blob, base, (shift, aincr), rel)) =
+        pmu_dmem_find_marker(win, None, 0x0, 0x1000)
+            .or_else(|| pmu_dmem_find_marker(win, None, 0x400, 0x800))
+    else {
+        eprintln!(
+            "  REFUSED: [{label}] BRSS marker not found in PMU DMEM 0x0..0x1000 after probe refusal - \
+             cannot capture H0/H1 oracle"
+        );
+        dump_pmu_dmem(win, 0x400, 0x800);
+        let cand = pmu_dmem_read(win, 0x48c, 0x50, 0, 0).unwrap_or_default();
+        if cand.len() >= 0x50 {
+            let rd = |o: usize| u32::from_le_bytes(cand[o..o + 4].try_into().unwrap());
+            eprintln!(
+                "  oracle[{label}]: candidates: DMEM[0x48c]={:#010x} [0x4b0]={:#010x} [0x4d0]={:#010x}",
+                rd(0), rd(0x24), rd(0x44)
+            );
+        }
+        return Err(1);
+    };
+    println!(
+        "  oracle[{label}]: BRSS @PMU DMEM {:#x} (shift={shift} aincr={aincr:#x}); H0 @ +0x24, H1 @ +0x44",
+        base + rel as u32
+    );
+    let h0 = &blob[rel + 0x24..rel + 0x34];
+    let h1 = &blob[rel + 0x44..rel + 0x54];
+    println!(
+        "  oracle[{label}]: h0={} h1={}",
+        h0.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        h1.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    if let Err(e) = validate_oracle_digests(h0, h1, stock_trailer) {
+        eprintln!("{t} REFUSED: [{label}] {e}");
+        return Err(2);
+    }
+    let (final_img, final_pmu) =
+        match apply_oracle_to_image(patched, trailer_off, h0, h1, prep.entry, rgc) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{t} REFUSED: [{label}] final image: {e}");
+                return Err(2);
+            }
+        };
+    if !final_pmu.contains(prep.entry_call, 3) {
+        eprintln!("{t} REFUSED: [{label}] final image entry CALL outside uploaded boot-scripts blob");
+        return Err(2);
+    }
+    for (s, e) in &prep.patch_spans {
+        if !final_pmu.contains(*s, e - s) {
+            eprintln!(
+                "{t} REFUSED: [{label}] final image patch span {s:#x}..{e:#x} outside uploaded boot-scripts blob"
+            );
+            return Err(2);
+        }
+    }
+    Ok((final_img, final_pmu))
+}
+
 /// Dump PMU/Falcon state and unlock read-back after a PMU upload/run failure.
 /// Read-only except the Falcon branch-history index (0x148), which nouveau's
 /// gm200_flcn_tracepc uses the same way as a post-mortem diagnostic.
@@ -3769,6 +6178,7 @@ fn run_replay(
     trailer_off: usize,
     prep: &PatchReport,
     rgc: usize,
+    pass2: Option<(&[u8], &PatchReport, &PmuPlan)>,
 ) -> i32 {
     let t = tag("PASCAL-UNLOCK:");
     let Some(bdf) = gpu.bdf else { return 2 };
@@ -3807,78 +6217,8 @@ fn run_replay(
     // so it drops LAST (GPU re-enabled before its companion audio).
     let mut audio = AudioGuard::new();
     let mut guard = ReenableGuard { id: &gpu.id, active: true };
-    // PR #665: Windows Audio can hold the HDMI-audio sibling function and
-    // block GPU disable. Mitigate the sibling(s)/Audiosrv BEFORE pnputil
-    // disable-device, then require GPU problem code 22 after the disable.
-    let audio_ids = sibling_audio_device_ids(bdf);
-    if !audio_ids.is_empty() {
-        let mut failed: Vec<String> = Vec::new();
-        for id in &audio_ids {
-            let already = crate::pnp_devnode_status_by_id(id)
-                .map_or(false, |(_st, prob)| crate::pnp_problem_is_disabled(prob));
-            if already {
-                println!("  audio: sibling HDMI audio {id} was already disabled (left as-is)");
-                continue;
-            }
-            match try_pnp_disable(id) {
-                Ok(()) => {
-                    println!("  audio: disabled sibling HDMI audio {id}");
-                    audio.disabled.push(id.clone());
-                }
-                Err(e) => {
-                    println!("  audio: HDMI audio is in use ({id}): {e}");
-                    failed.push(id.clone());
-                }
-            }
-        }
-        if !failed.is_empty() {
-            if audiosrv_stop() {
-                println!("  audio: paused Windows Audio (Audiosrv) for the reset window");
-                audio.audiosrv_stopped = true;
-                for id in &failed {
-                    match try_pnp_disable(id) {
-                        Ok(()) => {
-                            println!("  audio: disabled sibling HDMI audio {id} after pausing Audiosrv");
-                            audio.disabled.push(id.clone());
-                        }
-                        Err(e) => println!(
-                            "  audio: WARNING: sibling {id} still enabled after pausing Audiosrv ({e}); \
-                             continuing because the GPU reports problem code 22"
-                        ),
-                    }
-                }
-            } else {
-                println!(
-                    "  audio: WARNING: Windows Audio could not be paused; HDMI audio sibling \
-                     remains enabled (GPU is problem code 22; reset proceeds)"
-                );
-            }
-        }
-    }
-    match disable_device_for_ovr_race(&gpu.id) {
-        Ok((st, prob)) => println!("  pnp: disabled (status={st:#010x} problem={prob})"),
-        Err(e) => {
-            eprintln!("{t} REFUSED: {e}");
-            return 2;
-        }
-    }
-    // PR #665: never reset the GPU while Windows still has it enabled
-    // (problem code must be 22 / CM_PROB_DISABLED). Poll briefly, refuse otherwise.
-    let mut disabled = false;
-    for _ in 0..40 {
-        if let Some((_st, prob)) = pnp_devnode_status_by_id(&gpu.id) {
-            if pnp_problem_is_disabled(prob) {
-                disabled = true;
-                break;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    if !disabled {
-        eprintln!(
-            "{t} REFUSED: GPU does not report problem code 22 (disabled) after pnputil - \
-             refusing to reset while the driver may still be attached"
-        );
+    if let Err(e) = disable_gpu_for_bus_reset(gpu, bdf, &mut audio) {
+        eprintln!("{t} REFUSED: {e}");
         return 2;
     }
     // 2. ECAM rescue if BAR0 died under the disable (issue #472 pattern)
@@ -4079,92 +6419,66 @@ fn run_replay(
             }
         }
     }
-    // Stock DEVINIT ran and set PTOP_SCRATCH1 bit1; reset again before the
-    // probe upload so the PMU sees a cold card.
-    if let Err(code) = sbr_cycle(
-        &t, "probe", &gpu.id, &pwin, pbdf, &cfg_win, &snap, did, win, boot0,
+    // Stock DEVINIT ran and set PTOP_SCRATCH1 bit1. Rebuild the final image
+    // for each patched pass: SBR to cold -> probe upload (expects refusal
+    // 0x7000, trailer carries stock H0/H1) -> capture the new H0/H1 oracle
+    // from PMU DMEM -> apply it to the image and validate upload coverage.
+    // Two-pass (PR #674): both final images are captured cold before pass 1
+    // executes, so the only reset between passes is the XVE SW_RESET.
+    let two_pass = pass2.is_some();
+    let label1 = if two_pass { "pass1" } else { "final" };
+    let (final_img, final_pmu) = match probe_capture_final_image(
+        &t,
+        label1,
+        &gpu.id,
+        &pwin,
+        pbdf,
+        &cfg_win,
+        &snap,
+        did,
+        win,
+        boot0,
+        patched,
+        prep,
+        pmu,
+        trailer_off,
+        stock_trailer,
+        rgc,
     ) {
-        leave_disabled();
-        return code;
-    }
-    let mut io = WinIo { win };
-    match pmu_devinit_probe(&mut io, patched, pmu) {
-        Ok(rep) if rep.mailbox == 0x0000_7000 => println!(
-            "  oracle: probe upload refused as expected (mailbox={:#010x} CPUCTL={:#010x}) - \
-             script did not run",
-            rep.mailbox, rep.cpuctl
-        ),
-        Ok(rep) => {
-            eprintln!(
-                "  REFUSED: probe mailbox={:#010x} != expected refusal 0x7000 - unexpected PMU \
-                 trailer behavior; aborting without final upload or read-back (power-cycle)",
-                rep.mailbox
-            );
-            leave_disabled();
-            return 1;
-        }
-        Err(e) => {
-            eprintln!("  pmu probe FAILED: {e}");
-            leave_disabled();
-            return 1;
-        }
-    }
-    let Some((blob, base, (shift, aincr), rel)) =
-        pmu_dmem_find_marker(win, None, 0x0, 0x1000)
-            .or_else(|| pmu_dmem_find_marker(win, None, 0x400, 0x800))
-    else {
-        eprintln!(
-            "  REFUSED: BRSS marker not found in PMU DMEM 0x0..0x1000 after probe refusal -              cannot capture H0/H1 oracle"
-        );
-        dump_pmu_dmem(win, 0x400, 0x800);
-        let cand = pmu_dmem_read(win, 0x48c, 0x50, 0, 0).unwrap_or_default();
-        if cand.len() >= 0x50 {
-            let rd = |o: usize| u32::from_le_bytes(cand[o..o + 4].try_into().unwrap());
-            eprintln!(
-                "  oracle: candidates: DMEM[0x48c]={:#010x} [0x4b0]={:#010x} [0x4d0]={:#010x}",
-                rd(0), rd(0x24), rd(0x44)
-            );
-        }
-        leave_disabled();
-        return 1;
-    };
-    println!(
-        "  oracle: BRSS @PMU DMEM {:#x} (shift={shift} aincr={aincr:#x}); H0 @ +0x24, H1 @ +0x44",
-        base + rel as u32
-    );
-    let h0 = &blob[rel + 0x24..rel + 0x34];
-    let h1 = &blob[rel + 0x44..rel + 0x54];
-    println!(
-        "  oracle: h0={} h1={}",
-        h0.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-        h1.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
-    if let Err(e) = validate_oracle_digests(h0, h1, stock_trailer) {
-        eprintln!("{t} REFUSED: {e}");
-        leave_disabled();
-        return 2;
-    }
-    let (final_img, final_pmu) = match apply_oracle_to_image(patched, trailer_off, h0, h1, prep.entry, rgc) {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("{t} REFUSED: final image: {e}");
+        Err(code) => {
             leave_disabled();
-            return 2;
+            return code;
         }
     };
-    if !final_pmu.contains(prep.entry_call, 3) {
-        eprintln!("{t} REFUSED: final image entry CALL outside uploaded boot-scripts blob");
-        leave_disabled();
-        return 2;
-    }
-    for (s, e) in &prep.patch_spans {
-        if !final_pmu.contains(*s, e - s) {
-            eprintln!("{t} REFUSED: final image patch span {s:#x}..{e:#x} outside uploaded boot-scripts blob");
-            leave_disabled();
-            return 2;
-        }
-    }
-    // 5. SBR #2 -> final upload (trailer now carries captured H0/H1), then
+    let pass2_final = match pass2 {
+        Some((p2, prep2, pmu2)) => match probe_capture_final_image(
+            &t,
+            "pass2",
+            &gpu.id,
+            &pwin,
+            pbdf,
+            &cfg_win,
+            &snap,
+            did,
+            win,
+            boot0,
+            p2,
+            prep2,
+            pmu2,
+            trailer_off,
+            stock_trailer,
+            rgc,
+        ) {
+            Ok((img, plan)) => Some((img, plan)),
+            Err(code) => {
+                leave_disabled();
+                return code;
+            }
+        },
+        None => None,
+    };
+    // 5. SBR -> final pass 1 upload (trailer now carries captured H0/H1), then
     // optional PRE_OS app (nouveau gm200_devinit_post).
     if let Err(code) = sbr_cycle(
         &t, "final", &gpu.id, &pwin, pbdf, &cfg_win, &snap, did, win, boot0,
@@ -4190,6 +6504,56 @@ fn run_replay(
             return 1;
         }
     }
+    if let Some((final2_img, final2_pmu)) = pass2_final.as_ref() {
+        // PR #674 two-pass: phase 1 (zero-sense, EN_SW_OVERRIDE, NVENC, shadow
+        // restore) must be read back before the between-pass reset. It has not
+        // touched OPT_TPC/GPC/PES yet, so only the phase-1 surface is checked.
+        let mut io = WinIo { win };
+        let bad1 = readback_verify_stage1(&mut io, stock, plan, geom);
+        if !bad1.is_empty() {
+            for b in &bad1 {
+                println!("  readback stage1 MISMATCH: {b}");
+            }
+            eprintln!(
+                "{t} READBACK STAGE1 MISMATCH - the read-back is the only criterion; \
+                 no same-session retry"
+            );
+            leave_disabled();
+            return 1;
+        }
+        println!("{}", green("  readback stage1 OK"));
+        if let Err(code) = xve_sw_reset_preserve(
+            &t, &gpu.id, win, &cfg_win, boot0, stock, plan, geom,
+        ) {
+            leave_disabled();
+            return code;
+        }
+        // Pass 2 runs on the SW_RESET-preserved card: no SBR, so EN_SW_OVERRIDE,
+        // OPT_NVENC_DISABLE and the Row0/1 shadows survive; scratch is cold.
+        let mut io = WinIo { win };
+        match pmu_devinit_execute(&mut io, final2_img, final2_pmu, true) {
+            Ok(rep) => println!(
+                "  pmu: DEVINIT pass2 upload/run OK (no SBR): mailbox={:#010x} CPUCTL={:#010x} \
+                 preos={} upload_writes_devinit={} preos={}",
+                rep.mailbox,
+                rep.cpuctl,
+                if rep.preos_ran { "ran" } else { "skipped" },
+                final2_pmu.devinit_writes,
+                final2_pmu.preos_writes
+            ),
+            Err(e) => {
+                eprintln!("  pmu pass2 DEVINIT FAILED: {e}");
+                report_pmu_failure(win, geom, stock);
+                leave_disabled();
+                return 1;
+            }
+        }
+    }
+    let expect_en_sw = if let Some((_, prep2, _)) = pass2 {
+        prep2.expect_en_sw
+    } else {
+        prep.expect_en_sw
+    };
     let _ = rom; // ROM identity was pinned before patching; final image is derived from it.
     // 6. read-back is the only success criterion
     let mut io = WinIo { win };
@@ -4199,7 +6563,7 @@ fn run_replay(
             "  readback: GPC_FS deferred while PMC_ENABLE.PGRAPH=0 ({pmc_after_script:#010x});              will verify after driver re-enable"
         );
     }
-    let bad = readback_verify(&mut io, stock, plan, geom, prep.expect_en_sw);
+    let bad = readback_verify(&mut io, stock, plan, geom, expect_en_sw);
     if !bad.is_empty() {
         for b in &bad {
             println!("  readback MISMATCH: {b}");
@@ -4246,9 +6610,12 @@ fn run_replay(
             match gpc_fs_late {
                 Some(vals) => {
                     for (g, &got) in vals.iter().enumerate() {
-                        let want = plan.expected_gpc_fs[g];
-                        if got != want {
-                            late_bad.push(format!("GPC{g}_FS: got {got:#010x} want {want:#010x}"));
+                        if let Some(want) = plan.expected_gpc_fs[g] {
+                            if got != want {
+                                late_bad.push(format!(
+                                    "GPC{g}_FS: got {got:#010x} want {want:#010x}"
+                                ));
+                            }
                         }
                     }
                     if late_bad.is_empty() {
@@ -4283,13 +6650,304 @@ fn run_replay(
     rc
 }
 
-/// registry 车道（nvoc 范式）：补丁镜像写显示驱动类键 `vbios` REG_BINARY。
-/// 非 GSP 的 Pascal 驱动只在 load-time 消费该值 -> 每阶段后需完整重启。
-/// phase=probe（默认）：写入「补丁脚本 + stock trailer」镜像；
-/// phase=capture：重启后（预期 code 43）读 PMU DMEM 捕获 H0/H1 -> 写 final 镜像。
-fn run_registry(
-    _drv: &dyn crate::Phys,
+/// Enable the target GPU through pnputil and wait until its PnP problem code
+/// reaches the requested class: `want_zero=true` for a clean driver load,
+/// `want_zero=false` for a driver-refusal state (problem != 0 and != 22).
+fn pnp_enable_and_wait_problem(
+    _t: &str,
+    gpu_id: &str,
+    timeout_ms: u64,
+    want_zero: bool,
+) -> Result<(u32, u32), String> {
+    let pnputil = crate::pnputil_path();
+    let out = std::process::Command::new(&pnputil)
+        .args(["/enable-device", gpu_id])
+        .output()
+        .map_err(|e| format!("spawn pnputil /enable-device failed: {e}"))?;
+    if !out.stdout.is_empty() {
+        print!("{}", crate::decode_console_output(&out.stdout));
+    }
+    if !out.stderr.is_empty() {
+        eprint!("{}", crate::decode_console_output(&out.stderr));
+    }
+    if !out.status.success() {
+        return Err(format!(
+            "pnputil /enable-device exited with {:?}",
+            out.status.code()
+        ));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let mut last: Option<(u32, u32)> = None;
+    loop {
+        if let Some((st, prob)) = pnp_devnode_status_by_id(gpu_id) {
+            last = Some((st, prob));
+            let done = if want_zero {
+                prob == 0
+            } else {
+                prob != 0 && !pnp_problem_is_disabled(prob)
+            };
+            if done {
+                return Ok((st, prob));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "PnP enable did not reach {} within {timeout_ms} ms (last PnP: {})",
+                if want_zero {
+                    "problem=0"
+                } else {
+                    "a driver-refusal state (problem != 0/22)"
+                },
+                crate::pnp_state_desc(last)
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+struct SbrContext<'a> {
+    cfg_win: PhysWindow<'a>,
+    snap: Vec<u32>,
+    pwin: PhysWindow<'a>,
+    pbdf: (u32, u32, u32),
+    did: Option<u16>,
+}
+
+/// PnP disable + upstream-bridge SBR with the full PR #665 guard set, leaving
+/// the GPU disabled (problem 22), config restored, and cold. Caller decides
+/// whether to run a PMU probe before re-enabling the driver.
+#[allow(clippy::too_many_arguments)]
+fn pnp_sbr_cycle_gpu<'a>(
+    t: &str,
+    drv: &'a dyn crate::Phys,
     gpu: &Gpu,
+    win: &PhysWindow,
+    boot0: u32,
+    bar0_base: u64,
+    audio: &mut AudioGuard,
+    label: &str,
+) -> Result<SbrContext<'a>, i32> {
+    let Some(bdf) = gpu.bdf else {
+        eprintln!("{t} REFUSED: {} has no PnP BDF (SBR reload needed)", gpu.id);
+        return Err(2);
+    };
+    let cfg_win = match ecam_config_window(drv, bdf) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: ECAM: {e}");
+            return Err(2);
+        }
+    };
+    let mut snap = vec![0u32; 0x400];
+    for i in 0..0x400 {
+        snap[i] = cfg_win.read32((i * 4) as u32);
+    }
+    if snap[0] == 0xffff_ffff || snap[0] == 0 || (snap[0] & 0xffff) != 0x10de {
+        eprintln!("{t} REFUSED: endpoint ECAM ID {:#010x} invalid", snap[0]);
+        return Err(2);
+    }
+    let fpb = match capture_parent_fpb_snapshots(drv, gpu.devinst) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{t} REFUSED: FPB snapshot failed: {e}");
+            return Err(2);
+        }
+    };
+    if let Err(e) = disable_gpu_for_bus_reset(gpu, bdf, audio) {
+        eprintln!("{t} REFUSED: {e}");
+        return Err(2);
+    }
+    if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+        println!(
+            "  ECAM-RESCUE: BAR0 dead after disable (PMC_BOOT_0={}) - restoring MEM decode ...",
+            crate::hx32(win.read32(0))
+        );
+        let rep = ecam_rescue_card(drv, gpu, bar0_base, &fpb);
+        for line in &rep.lines {
+            println!("  {line}");
+        }
+        if let Some(err) = &rep.error {
+            eprintln!("  ECAM-RESCUE FAILED: {err}");
+            return Err(1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+            eprintln!("  ECAM-RESCUE FAILED: BAR0 still dead after rescue");
+            return Err(1);
+        }
+    }
+    let chain = parent_chain_bdfs(gpu.devinst);
+    let Some(pbdf) = chain.first().copied() else {
+        eprintln!("{t} REFUSED: no PCI parent bridge found");
+        return Err(2);
+    };
+    let pwin = match ecam_config_window(drv, pbdf) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: parent bridge ECAM: {e}");
+            return Err(2);
+        }
+    };
+    let pcfg = read_pci_cfg_view(pbdf, &|off| pwin.read32(off));
+    if !pcfg.is_bridge() {
+        eprintln!(
+            "{t} REFUSED: parent {} is not a PCIe bridge (class {:#x})",
+            bdf_str(pbdf),
+            pcfg.class_rev
+        );
+        return Err(2);
+    }
+    match bridge_slot_caps(&pwin) {
+        Some((slot_cap, slot_ctl_status)) if slot_is_hotplug(slot_cap) => {
+            eprintln!(
+                "{t} REFUSED: upstream bridge {} PCIe slot reports hot-plug support \
+                 (slot_cap={slot_cap:#x} slot_ctl_status={slot_ctl_status:#x}) - refusing \
+                 to pulse SBR on a hot-plug slot (PR #665 safeguard)",
+                bdf_str(pbdf)
+            );
+            return Err(2);
+        }
+        Some((slot_cap, slot_ctl_status)) => println!(
+            "  slot: upstream {} slot_cap={slot_cap:#x} slot_ctl/status={slot_ctl_status:#x} \
+             (no hot-plug)",
+            bdf_str(pbdf)
+        ),
+        None => println!(
+            "  slot: upstream {} has no PCIe capability (no hot-plug)",
+            bdf_str(pbdf)
+        ),
+    }
+    let did = dev_id_from(&gpu.id);
+    if let Err(code) = sbr_cycle(
+        t,
+        label,
+        &gpu.id,
+        &pwin,
+        pbdf,
+        &cfg_win,
+        &snap,
+        did,
+        win,
+        boot0,
+    ) {
+        return Err(code);
+    }
+    Ok(SbrContext {
+        cfg_win,
+        snap,
+        pwin,
+        pbdf,
+        did,
+    })
+}
+
+/// Override reload: PnP disable -> SBR (upstream bridge, config restored, cold
+/// assertions) -> PnP enable. A plain PnP disable/enable preserves the
+/// driver/GPU VBIOS state on Pascal and does NOT consume romOverride/vbios;
+/// the bus reset gives the next driver load a cold GPU so it re-reads the
+/// overridden image. Mirrors the reset-default hardware sequence.
+#[allow(clippy::too_many_arguments)]
+fn pnp_sbr_reload_gpu(
+    t: &str,
+    drv: &dyn crate::Phys,
+    gpu: &Gpu,
+    win: &PhysWindow,
+    boot0: u32,
+    bar0_base: u64,
+    audio: &mut AudioGuard,
+    want_zero: bool,
+    timeout_ms: u64,
+) -> Result<(u32, u32), i32> {
+    let _ctx = pnp_sbr_cycle_gpu(
+        t, drv, gpu, win, boot0, bar0_base, audio, "auto-apply",
+    )?;
+    match pnp_enable_and_wait_problem(t, &gpu.id, timeout_ms, want_zero) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            eprintln!("{t} REFUSED: {e}");
+            Err(2)
+        }
+    }
+}
+
+/// Probe the patched image through our own PMU upload/run path after a cold
+/// SBR, expecting the usual 0x7000 refusal, then read the computed BRSS/H0/H1
+/// oracle from PMU DMEM. Windows' failed driver start (code 43) resets the
+/// PMU and clears DMEM/IMEM to scrub fill before auto-apply can read it, so
+/// the override lanes compute the oracle here and only hand the final image
+/// to the Windows driver afterwards.
+#[allow(clippy::too_many_arguments)]
+fn probe_override_marker(
+    t: &str,
+    gpu_id: &str,
+    ctx: &SbrContext<'_>,
+    win: &PhysWindow,
+    boot0: u32,
+    patched: &[u8],
+    pmu: &PmuPlan,
+) -> Result<(Vec<u8>, u32, (u32, u32), usize), i32> {
+    if let Err(code) = sbr_cycle(
+        t,
+        "override-probe",
+        gpu_id,
+        &ctx.pwin,
+        ctx.pbdf,
+        &ctx.cfg_win,
+        &ctx.snap,
+        ctx.did,
+        win,
+        boot0,
+    ) {
+        return Err(code);
+    }
+    let mut io = WinIo { win };
+    match pmu_devinit_probe(&mut io, patched, pmu) {
+        Ok(rep) if rep.mailbox == 0x0000_7000 => println!(
+            "  override-probe: PMU probe upload refused as expected (mailbox={:#010x} CPUCTL={:#010x}) \
+             - capturing H0/H1 from PMU DMEM",
+            rep.mailbox, rep.cpuctl
+        ),
+        Ok(rep) => {
+            eprintln!(
+                "{t} REFUSED: override probe mailbox={:#010x} != expected refusal 0x7000 - \
+                 aborting without writing the final override (PMU may have run; power-cycle before retry)",
+                rep.mailbox
+            );
+            return Err(1);
+        }
+        Err(e) => {
+            eprintln!("  override-probe FAILED: {e}");
+            eprintln!(
+                "  device remains PnP-disabled (problem 22); power-cycle before retrying \
+                 (no same-session retry after a PMU upload failure)"
+            );
+            return Err(1);
+        }
+    }
+    let found = pmu_dmem_find_marker(win, None, 0x0, 0x1000)
+        .or_else(|| pmu_dmem_find_marker(win, None, 0x400, 0x800));
+    let Some((blob, base, (shift, aincr), rel)) = found else {
+        eprintln!(
+            "{t} REFUSED: BRSS marker not found in PMU DMEM 0x0..0x1000 after override probe refusal - \
+             cannot capture H0/H1"
+        );
+        dump_pmu_dmem(win, 0x400, 0x800);
+        return Err(1);
+    };
+    println!(
+        "  override-probe: BRSS @PMU DMEM {:#x} (shift={shift} aincr={aincr:#x}); \
+         H0 @ +0x24, H1 @ +0x44",
+        base + rel as u32
+    );
+    Ok((blob, base, (shift, aincr), rel))
+}
+
+/// Capture H0/H1 from the override-probe PMU DMEM snapshot, rebuild the final
+/// image with the captured trailer, repair checksums and run the walk/fuse
+/// gate. Shared by the registry and romoverride auto-apply paths.
+#[allow(clippy::too_many_arguments)]
+fn capture_override_final_image(
+    t: &str,
     win: &PhysWindow,
     boot0: u32,
     patched: &[u8],
@@ -4297,9 +6955,160 @@ fn run_registry(
     rom: &[u8],
     rgc: usize,
     cfg: &PascalUnlockConfig,
+    marker: (Vec<u8>, u32, (u32, u32), usize),
+) -> Result<(Vec<u8>, usize), i32> {
+    let trailer_off = cfg
+        .trailer_off
+        .or_else(|| find_trailer(patched, prep.entry, rgc));
+    let Some(trailer_off) = trailer_off else {
+        eprintln!("{t} REFUSED: 48 B trailer not located (pass --pascal-trailer-offset)");
+        return Err(2);
+    };
+    if trailer_off + 48 > rom.len() {
+        eprintln!("{t} REFUSED: trailer offset out of range");
+        return Err(2);
+    }
+    let stock_trailer = &rom[trailer_off..trailer_off + 48];
+    println!(
+        "  trailer: {:#x} (48 B, 3 slots; stock {}..)",
+        trailer_off,
+        stock_trailer[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+        eprintln!("{t} REFUSED: BAR0 dead in auto-apply capture phase (PMC_BOOT_0 mismatch)");
+        return Err(1);
+    }
+    let (blob, base, (shift, aincr), rel) = marker;
+    println!(
+        "  calib: BRSS marker @PMU DMEM {:#x} (shift={shift} aincr={aincr:#x}); \
+         H0 @ +0x24, H1 @ +0x44",
+        base + rel as u32
+    );
+    let h0 = blob[rel + 0x24..rel + 0x34].to_vec();
+    let h1 = blob[rel + 0x44..rel + 0x54].to_vec();
+    println!(
+        "  capture: h0={} h1={}",
+        h0.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        h1.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    if let Err(e) = validate_oracle_digests(&h0, &h1, stock_trailer) {
+        eprintln!("{t} REFUSED: {e}");
+        return Err(2);
+    }
+    let mut final_img = patched.to_vec();
+    final_img[trailer_off..trailer_off + 16].copy_from_slice(&h0);
+    final_img[trailer_off + 16..trailer_off + 32].copy_from_slice(&h1);
+    final_img[trailer_off + 32..trailer_off + 48].copy_from_slice(&h1);
+    let repaired = repair_checksums(&mut final_img);
+    let structs = match devinit_structs(&final_img) {
+        Some(s) => s,
+        None => {
+            eprintln!("{t} REFUSED: final image lost BIT 'I' script table");
+            return Err(2);
+        }
+    };
+    let stock_walk = match walk_all_scripts(rom, prep.entry, rgc, &structs.scripts) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: stock script does not decode: {e}");
+            return Err(2);
+        }
+    };
+    let baseline = fuse_baseline(&stock_walk.writes);
+    let w2 = match walk_all_scripts(&final_img, prep.entry, rgc, &structs.scripts) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: final image does not decode: {e}");
+            return Err(2);
+        }
+    };
+    let viol = fuse_gate_with_baseline(&w2.writes, &baseline);
+    if !viol.is_empty() {
+        eprintln!("{t} REFUSED: final image failed fuse gate: {}", viol.join("; "));
+        return Err(2);
+    }
+    Ok((final_img, repaired))
+}
+
+/// Post-reload read-back for registry/romoverride auto-apply: wait for the
+/// unlocked register state + PGRAPH, then run the same readback_verify gate
+/// as replay (single-pass NVENC1 status is called out separately because
+/// PR #674 needs the replay two-pass shape).
+fn override_final_readback_bad(
+    win: &PhysWindow,
+    boot0: u32,
+    stock: &Stock,
+    plan: &Plan,
+    geom: &DieGeom,
+) -> Vec<String> {
+    if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+        return vec!["BAR0 dead after final driver reload (PMC_BOOT_0 mismatch)".to_string()];
+    }
+    let mut ready = false;
+    for _ in 0..100 {
+        let en = win.read32(EN_SW_OVERRIDE);
+        let opt = win.read32(OPT_TPC_DISABLE);
+        if en == 1 && opt == plan.opt_tpc_after && win.read32(PMC_ENABLE) & 0x1000 != 0 {
+            let fs_ready = (0..geom.widths.len()).all(|g| {
+                match plan.expected_gpc_fs.get(g) {
+                    Some(Some(_)) => !poison(
+                        win.read32(GPC_FS_BASE + g as u32 * GPC_FS_STRIDE + GPC_FS_OFF),
+                    ),
+                    _ => true,
+                }
+            });
+            if fs_ready {
+                ready = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mut io = WinIo { win };
+    let mut bad = readback_verify(&mut io, stock, plan, geom, 1);
+    if plan.nvenc_release != 0 {
+        bad.retain(|b| {
+            !b.starts_with("OPT_NVENC_DISABLE") && !b.starts_with("STATUS_OPT_NVENC")
+        });
+        println!(
+            "  note: single-pass registry/romoverride cannot validate NVENC1 (PR #674 needs the replay two-pass shape); TPC/GPC read-back only"
+        );
+    }
+    if !ready {
+        bad.push(
+            "final state did not become ready after reload (EN_SW=1/OPT target/PGRAPH/GPC_FS timeout)"
+                .to_string(),
+        );
+    }
+    bad
+}
+
+/// registry 车道（nvoc 范式）：补丁镜像写显示驱动类键 `vbios` REG_BINARY。
+/// 非 GSP 的 Pascal 驱动只在 load-time 消费该值。
+/// phase=arm（默认）：写入「补丁脚本 + stock trailer」镜像；
+/// phase=auto-apply：自动完成 PnP 重载 → 等待 probe 拒绝/code 43 → 捕获 H0/H1
+/// → 写 final 镜像 → 再次 PnP 重载 → 读回验证解锁态。
+fn run_registry(
+    drv: &dyn crate::Phys,
+    gpu: &Gpu,
+    win: &PhysWindow,
+    boot0: u32,
+    bar0_base: u64,
+    patched: &[u8],
+    prep: &PatchReport,
+    pmu: &PmuPlan,
+    rom: &[u8],
+    rgc: usize,
+    stock: &Stock,
+    plan: &Plan,
+    geom: &DieGeom,
+    cfg: &PascalUnlockConfig,
 ) -> i32 {
     let t = tag("PASCAL-UNLOCK:");
-    let phase = cfg.phase.as_deref().unwrap_or("probe");
+    let phase = cfg.phase.as_deref().unwrap_or("arm");
     let (hk, key) = match open_display_key_for(gpu, KEY_READ | KEY_WRITE) {
         Ok(v) => v,
         Err(e) => {
@@ -4308,7 +7117,8 @@ fn run_registry(
         }
     };
     let rc = run_registry_inner(
-        &t, hk, &key, gpu, win, boot0, patched, prep, rom, rgc, cfg, phase,
+        &t, hk, &key, drv, gpu, win, boot0, bar0_base, patched, prep, pmu, rom, rgc, stock,
+        plan, geom, cfg, phase,
     );
     unsafe { crate::reg::RegCloseKey(hk) };
     rc
@@ -4329,13 +7139,19 @@ fn run_registry_inner(
     t: &str,
     hk: isize,
     key: &str,
+    drv: &dyn crate::Phys,
     gpu: &Gpu,
     win: &PhysWindow,
     boot0: u32,
+    bar0_base: u64,
     patched: &[u8],
     prep: &PatchReport,
+    pmu: &PmuPlan,
     rom: &[u8],
     rgc: usize,
+    stock: &Stock,
+    plan: &Plan,
+    geom: &DieGeom,
     cfg: &PascalUnlockConfig,
     phase: &str,
 ) -> i32 {
@@ -4348,7 +7164,14 @@ fn run_registry_inner(
         }
     };
     match phase {
-        "probe" => {
+        "arm" => {
+            if existing.as_deref() == Some(patched) {
+                eprintln!(
+                    "{t} REFUSED: vbios already holds this probe image (armed) - run \
+                     --pascal-phase auto-apply or --pascal-unlock-clear first"
+                );
+                return 2;
+            }
             let bak = vbios_backup_path(&gpu.id);
             if let Some(old) = &existing {
                 if let Err(e) = std::fs::write(&bak, old) {
@@ -4375,127 +7198,948 @@ fn run_registry_inner(
                 return 1;
             }
             println!(
-                "  registry: vbios <- probe image ({} B) written and read-back verified",
+                "  registry: vbios <- probe (arm) image ({} B) written and read-back verified",
                 patched.len()
             );
             println!(
-                "  NOTE EXPERIMENTAL: non-GSP Pascal consumes the vbios value only at driver load - \
-                 a full Windows restart is required. After the reboot the driver is expected to \
-                 refuse the image (code 43); then run: ssdiag --pascal-unlock --pascal-delivery \
-                 registry --pascal-phase capture"
+                "  NOTE EXPERIMENTAL: non-GSP Pascal consumes the vbios value only at driver load. \
+                 Next run: ssdiag --pascal-unlock --pascal-delivery registry --pascal-phase \
+                 auto-apply (it disables the GPU + SBR, runs our PMU probe upload expecting mailbox \
+                 0x7000 to capture H0/H1 from PMU DMEM - Windows driver code 43 cleanup resets the \
+                 PMU to cold scrub fill - writes the final image, reloads the driver with SBR and \
+                 verifies by read-back)"
             );
             println!(
                 "  NOTE: the override is persistent until removed - finish with --pascal-unlock-clear"
             );
             0
         }
-        "capture" => {
+        "auto-apply" => {
             let Some(cur) = &existing else {
-                eprintln!("{t} REFUSED: no vbios value present - run --pascal-delivery registry (probe) and reboot first");
+                eprintln!(
+                    "{t} REFUSED: no vbios value present - run --pascal-delivery registry \
+                     --pascal-phase arm first"
+                );
                 return 2;
             };
             if cur != patched {
                 eprintln!(
                     "{t} REFUSED: current vbios value does not match the rebuilt probe image - \
-                     wrong card/ROM or state mismatch; refusing to capture"
+                     wrong card/ROM or state mismatch; refusing auto-apply"
                 );
                 return 2;
             }
-            let trailer_off = cfg.trailer_off.or_else(|| find_trailer(patched, prep.entry, rgc));
-            let Some(trailer_off) = trailer_off else {
-                eprintln!("{t} REFUSED: 48 B trailer not located (pass --pascal-trailer-offset)");
-                return 2;
-            };
-            if trailer_off + 48 > rom.len() {
-                eprintln!("{t} REFUSED: trailer offset out of range");
-                return 2;
-            }
-            let stock_trailer = &rom[trailer_off..trailer_off + 48];
+            let mut audio = AudioGuard::new();
             println!(
-                "  trailer: {:#x} (48 B, 3 slots; stock {}..)",
-                trailer_off,
-                stock_trailer[..8].iter().map(|b| format!("{b:02x}")).collect::<String>()
+                "  auto-apply: disabling GPU + SBR and running our PMU probe for the oracle \
+                 (Windows driver code 43 cleanup resets the PMU to cold scrub fill, so the oracle \
+                 cannot be read after a driver refusal) ..."
             );
-            if !crate::bar0_alive(&|off| win.read32(off), boot0) {
-                eprintln!("{t} REFUSED: BAR0 dead in capture phase (PMC_BOOT_0 mismatch)");
-                return 1;
-            }
-            let Some((blob, base, (shift, aincr), rel)) =
-                pmu_dmem_find_marker(win, None, 0x400, 0x800)
-            else {
-                eprintln!(
-                    "{t} REFUSED: BRSS marker not found in PMU DMEM 0x400..0x800 - \
-                     use --pascal-pmu-dmem-dump to calibrate the port encoding"
-                );
-                return 2;
-            };
-            println!(
-                "  calib: BRSS marker @PMU DMEM {:#x} (shift={shift} aincr={aincr:#x}); \
-                 H0 @ +0x24, H1 @ +0x44",
-                base + rel as u32
-            );
-            let h0 = blob[rel + 0x24..rel + 0x34].to_vec();
-            let h1 = blob[rel + 0x44..rel + 0x54].to_vec();
-            println!(
-                "  probe: h0={} h1={}",
-                h0.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                h1.iter().map(|b| format!("{b:02x}")).collect::<String>()
-            );
-            if let Err(e) = validate_oracle_digests(&h0, &h1, stock_trailer) {
-                eprintln!("{t} REFUSED: {e}");
-                return 2;
-            }
-            let mut final_img = patched.to_vec();
-            final_img[trailer_off..trailer_off + 16].copy_from_slice(&h0);
-            final_img[trailer_off + 16..trailer_off + 32].copy_from_slice(&h1);
-            final_img[trailer_off + 32..trailer_off + 48].copy_from_slice(&h1);
-            let repaired = repair_checksums(&mut final_img);
-            let structs = match devinit_structs(&final_img) {
-                Some(s) => s,
-                None => {
-                    eprintln!("{t} REFUSED: final image lost BIT 'I' script table");
-                    return 2;
+            let ctx = match pnp_sbr_cycle_gpu(
+                t, drv, gpu, win, boot0, bar0_base, &mut audio, "probe",
+            ) {
+                Ok(c) => c,
+                Err(code) => {
+                    audio.restore();
+                    return code;
                 }
             };
-            let stock_walk = match walk_all_scripts(rom, prep.entry, rgc, &structs.scripts) {
-                Ok(w) => w,
-                Err(e) => {
-                    eprintln!("{t} REFUSED: stock script does not decode: {e}");
-                    return 2;
+            let marker = match probe_override_marker(t, &gpu.id, &ctx, win, boot0, patched, pmu) {
+                Ok(m) => m,
+                Err(code) => {
+                    audio.restore();
+                    return code;
                 }
             };
-            let baseline = fuse_baseline(&stock_walk.writes);
-            let w2 = match walk_all_scripts(&final_img, prep.entry, rgc, &structs.scripts) {
-                Ok(w) => w,
-                Err(e) => {
-                    eprintln!("{t} REFUSED: final image does not decode: {e}");
-                    return 2;
+            drop(ctx);
+            let (final_img, repaired) = match capture_override_final_image(
+                t, win, boot0, patched, prep, rom, rgc, cfg, marker,
+            ) {
+                Ok(v) => v,
+                Err(code) => {
+                    audio.restore();
+                    return code;
                 }
             };
-            let viol = fuse_gate_with_baseline(&w2.writes, &baseline);
-            if !viol.is_empty() {
-                eprintln!("{t} REFUSED: final image failed fuse gate: {}", viol.join("; "));
-                return 2;
-            }
             if let Err(e) = reg_set_binary_verified(hk, PASCAL_VBIOS_VALUE, &final_img) {
                 eprintln!("{t} REFUSED: {e}");
+                audio.restore();
                 return 1;
             }
             println!(
                 "  registry: vbios <- final image ({} B, checksums repaired={repaired}) written and read-back verified",
                 final_img.len()
             );
+            println!("  auto-apply: reloading driver via PnP disable + SBR + enable to load the final image ...");
+            if let Err(code) = pnp_sbr_reload_gpu(
+                t, drv, gpu, win, boot0, bar0_base, &mut audio, true, 12000,
+            ) {
+                eprintln!(
+                    "  note: final override is persisted; if the SBR reload did not consume it, \
+                     a full Windows restart will load the final image - verify SM count with GPU-Z/CUDA"
+                );
+                audio.restore();
+                return code;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            let bad = override_final_readback_bad(win, boot0, stock, plan, geom);
+            audio.restore();
+            if !bad.is_empty() {
+                for b in &bad {
+                    eprintln!("{t} READBACK MISMATCH: {b}");
+                }
+                eprintln!(
+                    "{t} FAILED: final image did not read back as unlocked - read-back is the only criterion"
+                );
+                return 1;
+            }
             println!(
-                "  NOTE: restart Windows to load the final image; after the reboot verify SM count \
-                 (GPU-Z/CUDA), then run ssdiag --pascal-unlock-clear to remove the persistent override"
+                "{}",
+                green("  registry auto-apply DONE: final image loaded and read-back verified; finish with --pascal-unlock-clear --select <unique>")
             );
             0
         }
         other => {
-            eprintln!("{t} REFUSED: unknown --pascal-phase {other:?} (probe|capture)");
+            eprintln!("{t} REFUSED: unknown --pascal-phase {other:?} (arm|auto-apply)");
             2
         }
     }
+}
+
+/// romOverride 车道（nvoc fragment 范式）：把 stock->patched 的字节差异拆成
+/// `romOverride00..FF` REG_BINARY 片段，每条 10+N 字节（BE 版本门 A + B +
+/// LE offset + len + data，N<=246，全零通配门）。与 `registry` 车道相同的
+/// arm/auto-apply oracle 流程：arm 写 probe 片段链 -> auto-apply 自动完成
+/// PnP 重载 → 等待 probe 拒绝/code 43 → 捕获 H0/H1 → 写 final 片段链 →
+/// 再次重载 → 读回验证解锁态；结束用 `--pascal-unlock-clear` 清除并按备份恢复原链。
+fn run_romoverride(
+    drv: &dyn crate::Phys,
+    gpu: &Gpu,
+    win: &PhysWindow,
+    boot0: u32,
+    bar0_base: u64,
+    patched: &[u8],
+    prep: &PatchReport,
+    pmu: &PmuPlan,
+    rom: &[u8],
+    rgc: usize,
+    stock: &Stock,
+    plan: &Plan,
+    geom: &DieGeom,
+    cfg: &PascalUnlockConfig,
+) -> i32 {
+    let t = tag("PASCAL-UNLOCK:");
+    let phase = cfg.phase.as_deref().unwrap_or("arm");
+    let (hk, key) = match open_display_key_for(gpu, KEY_READ | KEY_WRITE) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{t} REFUSED: {e}");
+            return 2;
+        }
+    };
+    let rc = run_romoverride_inner(
+        &t, hk, &key, drv, gpu, win, boot0, bar0_base, patched, prep, pmu, rom, rgc, stock,
+        plan, geom, cfg, phase,
+    );
+    unsafe { crate::reg::RegCloseKey(hk) };
+    rc
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_romoverride_inner(
+    t: &str,
+    hk: isize,
+    key: &str,
+    drv: &dyn crate::Phys,
+    gpu: &Gpu,
+    win: &PhysWindow,
+    boot0: u32,
+    bar0_base: u64,
+    patched: &[u8],
+    prep: &PatchReport,
+    pmu: &PmuPlan,
+    rom: &[u8],
+    rgc: usize,
+    stock: &Stock,
+    plan: &Plan,
+    geom: &DieGeom,
+    cfg: &PascalUnlockConfig,
+    phase: &str,
+) -> i32 {
+    println!("  romOverride: driver class key {key}");
+    match reg_get_binary(hk, PASCAL_VBIOS_VALUE) {
+        Ok(Some(v)) => {
+            eprintln!(
+                "{t} REFUSED: a whole `vbios` value ({} B) is present; the romOverride lane \
+                 refuses to coexist with it - run --pascal-unlock-clear first (or use \
+                 --pascal-delivery registry)",
+                v.len()
+            );
+            return 2;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{t} REFUSED: {e}");
+            return 2;
+        }
+    }
+    let existing = match read_rom_override_chain(hk) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{t} REFUSED: {e}");
+            return 2;
+        }
+    };
+    let probe_frags = match build_rom_override_fragments(rom, patched) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{t} REFUSED: {e}");
+            return 2;
+        }
+    };
+    // Offline proof before touching the registry: replaying the probe
+    // fragments over the pinned stock ROM must reconstruct patched exactly.
+    match apply_rom_override_fragments(rom, &probe_frags) {
+        Ok(v) if v == patched => {}
+        Ok(_) => {
+            eprintln!("{t} REFUSED: internal error: probe fragments do not reconstruct the patched image");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("{t} REFUSED: {e}");
+            return 2;
+        }
+    }
+    let bak = romoverride_backup_path(&gpu.id);
+    match phase {
+        "arm" => {
+            if rom_override_contains(&existing, &probe_frags) {
+                eprintln!(
+                    "{t} REFUSED: romOverride chain already contains the probe fragments \
+                     (armed) - run --pascal-phase auto-apply or --pascal-unlock-clear first"
+                );
+                return 2;
+            }
+            if existing.is_empty() {
+                if bak.exists() {
+                    let _ = std::fs::remove_file(&bak);
+                }
+            } else {
+                let data = encode_rom_override_backup(&existing);
+                if let Err(e) = std::fs::write(&bak, &data) {
+                    eprintln!(
+                        "{t} REFUSED: cannot back up existing romOverride chain ({} fragments) \
+                         to {}: {e} - refusing to overwrite",
+                        existing.len(),
+                        bak.display()
+                    );
+                    return 2;
+                }
+                println!(
+                    "  romOverride: previous chain ({} fragment(s)) backed up to {}",
+                    existing.len(),
+                    bak.display()
+                );
+            }
+            let merged = match merge_rom_override_chain_raw(&existing, &probe_frags) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{t} REFUSED: {e}");
+                    return 2;
+                }
+            };
+            let prev_raw: Vec<Vec<u8>> = existing.iter().map(|f| f.raw.clone()).collect();
+            if let Err(e) = write_rom_override_chain_raw(hk, &merged) {
+                let rb = write_rom_override_chain_raw(hk, &prev_raw);
+                eprintln!("{t} REFUSED: {e}");
+                match rb {
+                    Ok(()) => eprintln!("  rollback: previous romOverride chain restored and verified"),
+                    Err(re) => eprintln!("  ROLLBACK FAILED: {re}"),
+                }
+                return 1;
+            }
+            let now = match read_rom_override_chain(hk) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{t} REFUSED: {e}");
+                    return 1;
+                }
+            };
+            if !rom_override_contains(&now, &probe_frags) {
+                eprintln!("{t} REFUSED: probe fragments not present after read-back");
+                return 1;
+            }
+            println!(
+                "  romOverride: wrote probe (arm) fragment chain ({} value(s), {} new fragment(s), {} B image diff) and read-back verified",
+                merged.len(),
+                probe_frags.len(),
+                patched
+                    .iter()
+                    .zip(rom.iter())
+                    .filter(|(a, b)| a != b)
+                    .count()
+            );
+            println!(
+                "  NOTE EXPERIMENTAL: non-GSP Pascal consumes romOverride fragments only at driver load. \
+                 Next run: ssdiag --pascal-unlock --pascal-delivery romoverride --pascal-phase \
+                 auto-apply (it disables the GPU + SBR, runs our PMU probe upload expecting mailbox \
+                 0x7000 to capture H0/H1 from PMU DMEM - Windows driver code 43 cleanup resets the \
+                 PMU to cold scrub fill - writes the final fragment chain, reloads the driver with \
+                 SBR and verifies by read-back)"
+            );
+            println!(
+                "  NOTE: the override is persistent until removed - finish with --pascal-unlock-clear"
+            );
+            0
+        }
+        "auto-apply" => {
+            if !rom_override_contains(&existing, &probe_frags) {
+                eprintln!(
+                    "{t} REFUSED: current romOverride chain does not contain the rebuilt probe \
+                     fragments - not armed / wrong card/ROM or state mismatch; run --pascal-phase \
+                     arm first"
+                );
+                return 2;
+            }
+            let mut audio = AudioGuard::new();
+            println!(
+                "  auto-apply: disabling GPU + SBR and running our PMU probe for the oracle \
+                 (Windows driver code 43 cleanup resets the PMU to cold scrub fill, so the oracle \
+                 cannot be read after a driver refusal) ..."
+            );
+            let ctx = match pnp_sbr_cycle_gpu(
+                t, drv, gpu, win, boot0, bar0_base, &mut audio, "probe",
+            ) {
+                Ok(c) => c,
+                Err(code) => {
+                    audio.restore();
+                    return code;
+                }
+            };
+            let marker = match probe_override_marker(t, &gpu.id, &ctx, win, boot0, patched, pmu) {
+                Ok(m) => m,
+                Err(code) => {
+                    audio.restore();
+                    return code;
+                }
+            };
+            drop(ctx);
+            let (final_img, repaired) = match capture_override_final_image(
+                t, win, boot0, patched, prep, rom, rgc, cfg, marker,
+            ) {
+                Ok(v) => v,
+                Err(code) => {
+                    audio.restore();
+                    return code;
+                }
+            };
+            let final_frags = match build_rom_override_fragments(rom, &final_img) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{t} REFUSED: {e}");
+                    audio.restore();
+                    return 2;
+                }
+            };
+            let original = if bak.exists() {
+                match std::fs::read(&bak) {
+                    Ok(data) => match decode_rom_override_backup(&data) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!(
+                                "{t} REFUSED: cannot decode backup {}: {e}",
+                                bak.display()
+                            );
+                            audio.restore();
+                            return 2;
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!(
+                            "{t} REFUSED: cannot read backup {}: {e}",
+                            bak.display()
+                        );
+                        audio.restore();
+                        return 2;
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            let merged = match merge_rom_override_chain_raw(&original, &final_frags) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{t} REFUSED: {e}");
+                    audio.restore();
+                    return 2;
+                }
+            };
+            let prev_raw: Vec<Vec<u8>> = existing.iter().map(|f| f.raw.clone()).collect();
+            if let Err(e) = write_rom_override_chain_raw(hk, &merged) {
+                let rb = write_rom_override_chain_raw(hk, &prev_raw);
+                eprintln!("{t} REFUSED: {e}");
+                match rb {
+                    Ok(()) => eprintln!("  rollback: previous romOverride chain restored and verified"),
+                    Err(re) => eprintln!("  ROLLBACK FAILED: {re}"),
+                }
+                audio.restore();
+                return 1;
+            }
+            let now = match read_rom_override_chain(hk) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{t} REFUSED: {e}");
+                    audio.restore();
+                    return 1;
+                }
+            };
+            if !rom_override_contains(&now, &final_frags) {
+                eprintln!("{t} REFUSED: final fragments not present after read-back");
+                audio.restore();
+                return 1;
+            }
+            println!(
+                "  romOverride: wrote final fragment chain ({} value(s), {} new fragment(s), checksums repaired={repaired}) and read-back verified",
+                merged.len(),
+                final_frags.len()
+            );
+            println!("  auto-apply: reloading driver via PnP disable + SBR + enable to load the final image ...");
+            if let Err(code) = pnp_sbr_reload_gpu(
+                t, drv, gpu, win, boot0, bar0_base, &mut audio, true, 12000,
+            ) {
+                eprintln!(
+                    "  note: final override is persisted; if the SBR reload did not consume it, \
+                     a full Windows restart will load the final image - verify SM count with GPU-Z/CUDA"
+                );
+                audio.restore();
+                return code;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            let bad = override_final_readback_bad(win, boot0, stock, plan, geom);
+            audio.restore();
+            if !bad.is_empty() {
+                for b in &bad {
+                    eprintln!("{t} READBACK MISMATCH: {b}");
+                }
+                eprintln!(
+                    "{t} FAILED: final image did not read back as unlocked - read-back is the only criterion"
+                );
+                return 1;
+            }
+            println!(
+                "{}",
+                green("  romoverride auto-apply DONE: final image loaded and read-back verified; finish with --pascal-unlock-clear --select <unique>")
+            );
+            0
+        }
+        other => {
+            eprintln!("{t} REFUSED: unknown --pascal-phase {other:?} (arm|auto-apply)");
+            2
+        }
+    }
+}
+
+// --- romOverrideXX fragment lane (nvoc core/src/vbios_override.rs parity) ---
+//
+// A romOverride value is 10+N bytes:
+//   BE u32 version gate A (0 = wildcard) | u8 version gate B (0) |
+//   LE u32 image offset | u8 data length | N data bytes (1..=246).
+// The chain is romOverride00..FF (uppercase two-digit hex); the driver stops
+// at the first missing value, so a gap with a live higher index is corruption
+// and must fail closed. All fragments written by this tool use wildcard gates.
+
+const ROM_OVERRIDE_PREFIX: &str = "romOverride";
+const ROM_OVERRIDE_MAX_DATA: usize = 246;
+const ROM_OVERRIDE_MAX_FRAGMENTS: usize = 256;
+const ROM_OVERRIDE_BACKUP_MAGIC: &[u8; 4] = b"ROVR";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RomOverrideFrag {
+    gate_a: [u8; 4],
+    gate_b: u8,
+    offset: u32,
+    data: Vec<u8>,
+    /// Exact value bytes (10 + data.len()); retained for chain merge/restore.
+    raw: Vec<u8>,
+}
+
+impl RomOverrideFrag {
+    fn new_wildcard(offset: u32, data: &[u8]) -> Result<Self, String> {
+        if data.is_empty() || data.len() > ROM_OVERRIDE_MAX_DATA {
+            return Err(format!(
+                "romOverride fragment at {offset:#x}: data length {} is outside 1..={ROM_OVERRIDE_MAX_DATA}",
+                data.len()
+            ));
+        }
+        let mut raw = Vec::with_capacity(10 + data.len());
+        raw.extend_from_slice(&[0, 0, 0, 0]);
+        raw.push(0);
+        raw.extend_from_slice(&offset.to_le_bytes());
+        raw.push(data.len() as u8);
+        raw.extend_from_slice(data);
+        Ok(Self {
+            gate_a: [0; 4],
+            gate_b: 0,
+            offset,
+            data: data.to_vec(),
+            raw,
+        })
+    }
+
+    fn decode(raw: &[u8]) -> Result<Self, String> {
+        if raw.len() < 10 {
+            return Err(format!("too short: {} bytes (need >= 10)", raw.len()));
+        }
+        if raw.len() > 256 {
+            return Err(format!("too long: {} bytes (registry fragment max 256)", raw.len()));
+        }
+        let gate_a = [raw[0], raw[1], raw[2], raw[3]];
+        let gate_b = raw[4];
+        let offset = u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]);
+        let dlen = raw[9] as usize;
+        let total = 10usize
+            .checked_add(dlen)
+            .ok_or_else(|| "fragment length overflow".to_string())?;
+        if total > raw.len() {
+            return Err(format!(
+                "declares {dlen} data bytes but value holds {} bytes",
+                raw.len()
+            ));
+        }
+        if total != raw.len() {
+            return Err(format!(
+                "trailing bytes: header declares {total} bytes but value holds {}",
+                raw.len()
+            ));
+        }
+        Ok(Self {
+            gate_a,
+            gate_b,
+            offset,
+            data: raw[10..total].to_vec(),
+            raw: raw.to_vec(),
+        })
+    }
+}
+
+/// Split the byte differences between stock and target into romOverride
+/// fragments (each data payload <=246 B, total raw <=256 B). Returns the
+/// fragments in ascending offset order. The caller can replay them over
+/// `stock` to obtain `target` byte-for-byte.
+fn build_rom_override_fragments(stock: &[u8], target: &[u8]) -> Result<Vec<RomOverrideFrag>, String> {
+    if stock.len() != target.len() {
+        return Err(format!(
+            "romOverride diff: stock/image length mismatch ({} vs {} B)",
+            stock.len(),
+            target.len()
+        ));
+    }
+    if target.len() > u32::MAX as usize {
+        return Err("romOverride diff: image exceeds u32 offset range".to_string());
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new(); // [start,end)
+    let mut i = 0usize;
+    while i < stock.len() {
+        if stock[i] == target[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < stock.len() && stock[i] != target[i] {
+            i += 1;
+        }
+        runs.push((start, i));
+    }
+    if runs.is_empty() {
+        return Err("romOverride diff: target image is identical to stock ROM".to_string());
+    }
+    // Minimal changed runs split into <=246-byte fragments.
+    let mut frags: Vec<RomOverrideFrag> = Vec::new();
+    for (start, end) in &runs {
+        let mut off = *start;
+        while off < *end {
+            let take = (*end - off).min(ROM_OVERRIDE_MAX_DATA);
+            frags.push(RomOverrideFrag::new_wildcard(off as u32, &target[off..off + take])?);
+            off += take;
+        }
+    }
+    if frags.len() > ROM_OVERRIDE_MAX_FRAGMENTS {
+        // Too many scattered small diffs: fall back to covering the whole
+        // changed span in 246-byte fragments (including unchanged gaps from
+        // target; stock is byte-identical to target there). Fail closed if
+        // even that needs >256 fragments.
+        let first = runs.first().unwrap().0;
+        let last = runs.last().unwrap().1;
+        let chunks = (last - first + ROM_OVERRIDE_MAX_DATA - 1) / ROM_OVERRIDE_MAX_DATA;
+        if chunks > ROM_OVERRIDE_MAX_FRAGMENTS {
+            return Err(format!(
+                "romOverride diff: {} changed spans need >{ROM_OVERRIDE_MAX_FRAGMENTS} fragments \
+                 (changed span {first:#x}..{last:#x} = {} B); refusing",
+                runs.len(),
+                last - first
+            ));
+        }
+        frags.clear();
+        let mut off = first;
+        while off < last {
+            let take = (last - off).min(ROM_OVERRIDE_MAX_DATA);
+            frags.push(RomOverrideFrag::new_wildcard(off as u32, &target[off..off + take])?);
+            off += take;
+        }
+    }
+    Ok(frags)
+}
+
+fn apply_rom_override_fragments(
+    stock: &[u8],
+    frags: &[RomOverrideFrag],
+) -> Result<Vec<u8>, String> {
+    let mut out = stock.to_vec();
+    for f in frags {
+        let start = f.offset as usize;
+        let end = start
+            .checked_add(f.data.len())
+            .ok_or_else(|| "romOverride apply: offset+len overflow".to_string())?;
+        if end > out.len() {
+            return Err(format!(
+                "romOverride {}..{} exceeds image size {:#x}",
+                start,
+                end,
+                out.len()
+            ));
+        }
+        out[start..end].copy_from_slice(&f.data);
+    }
+    Ok(out)
+}
+
+fn ranges_overlap(a_start: usize, a_len: usize, b_start: usize, b_len: usize) -> bool {
+    let a_end = a_start.saturating_add(a_len);
+    let b_end = b_start.saturating_add(b_len);
+    a_start < b_end && b_start < a_end
+}
+
+/// Merge new wildcard fragments into an existing chain using nvoc semantics:
+/// preserve existing raw fragments whose offset is not replaced, append new
+/// fragments in order. Refuse overlaps between a preserved fragment and a new
+/// one (different offsets covering the same bytes would be ambiguous), and
+/// refuse >256 total fragments.
+fn merge_rom_override_chain_raw(
+    existing: &[RomOverrideFrag],
+    new: &[RomOverrideFrag],
+) -> Result<Vec<Vec<u8>>, String> {
+    let new_offsets: std::collections::HashSet<u32> = new.iter().map(|f| f.offset).collect();
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for f in existing {
+        if new_offsets.contains(&f.offset) {
+            continue; // replaced by the new fragment
+        }
+        for n in new {
+            if ranges_overlap(
+                f.offset as usize,
+                f.data.len(),
+                n.offset as usize,
+                n.data.len(),
+            ) {
+                return Err(format!(
+                    "romOverride overlap: preserved fragment at {:#x} ({} B) overlaps new fragment at {:#x} ({} B)",
+                    f.offset,
+                    f.data.len(),
+                    n.offset,
+                    n.data.len()
+                ));
+            }
+        }
+        out.push(f.raw.clone());
+    }
+    for f in new {
+        out.push(f.raw.clone());
+    }
+    if out.len() > ROM_OVERRIDE_MAX_FRAGMENTS {
+        return Err(format!(
+            "romOverride chain would hold {} fragments (> {ROM_OVERRIDE_MAX_FRAGMENTS})",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+/// Read the romOverride00..FF chain. A missing value ends the chain only when
+/// every higher index is also missing; a gap with a live higher value is
+/// corruption and fails closed (a prefix rewrite would drop the tail).
+fn read_rom_override_chain(hk: isize) -> Result<Vec<RomOverrideFrag>, String> {
+    let mut out = Vec::new();
+    let mut gap_at: Option<u8> = None;
+    for i in 0u8..=0xFF {
+        let name = rom_override_fragment_name(i);
+        match reg_get_binary(hk, &name)? {
+            Some(raw) => {
+                if let Some(m) = gap_at {
+                    return Err(format!(
+                        "romOverride chain gap: romOverride{m:02X} missing but {name} present"
+                    ));
+                }
+                let f = RomOverrideFrag::decode(&raw)
+                    .map_err(|e| format!("{name} malformed: {e}"))?;
+                out.push(f);
+            }
+            None => {
+                if gap_at.is_none() {
+                    gap_at = Some(i);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Clear romOverride00..FF, then write the given raw chain values and verify
+/// the exact chain by reading it all back. Any delete/write error is reported
+/// (except "value already absent" during the clear); callers restore the
+/// previous chain on failure.
+fn write_rom_override_chain_raw(hk: isize, chain: &[Vec<u8>]) -> Result<(), String> {
+    if chain.len() > ROM_OVERRIDE_MAX_FRAGMENTS {
+        return Err(format!(
+            "romOverride chain has {} values (> {ROM_OVERRIDE_MAX_FRAGMENTS})",
+            chain.len()
+        ));
+    }
+    for (i, raw) in chain.iter().enumerate() {
+        RomOverrideFrag::decode(raw)
+            .map_err(|e| format!("romOverride{i:02X} malformed: {e}"))?;
+    }
+    for i in 0u8..=0xFF {
+        reg_delete_value_verified(hk, &rom_override_fragment_name(i))?;
+    }
+    for (i, raw) in chain.iter().enumerate() {
+        reg_set_binary_verified(hk, &rom_override_fragment_name(i as u8), raw)?;
+    }
+    let got = read_rom_override_chain(hk)?;
+    let got_raw: Vec<Vec<u8>> = got.into_iter().map(|f| f.raw).collect();
+    if got_raw != chain {
+        return Err(format!(
+            "romOverride chain read-back differs (wrote {} fragments, read {})",
+            chain.len(),
+            got_raw.len()
+        ));
+    }
+    Ok(())
+}
+
+fn rom_override_contains(chain: &[RomOverrideFrag], want: &[RomOverrideFrag]) -> bool {
+    want.iter().all(|w| {
+        chain
+            .iter()
+            .any(|f| f.offset == w.offset && f.data == w.data && f.raw == w.raw)
+    })
+}
+
+fn encode_rom_override_backup(chain: &[RomOverrideFrag]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6 + chain.len() * 12);
+    out.extend_from_slice(ROM_OVERRIDE_BACKUP_MAGIC);
+    out.extend_from_slice(&(chain.len() as u16).to_le_bytes());
+    for f in chain {
+        out.extend_from_slice(&(f.raw.len() as u16).to_le_bytes());
+        out.extend_from_slice(&f.raw);
+    }
+    out
+}
+
+fn decode_rom_override_backup(data: &[u8]) -> Result<Vec<RomOverrideFrag>, String> {
+    if data.len() < 6 || &data[..4] != ROM_OVERRIDE_BACKUP_MAGIC {
+        return Err("bad romOverride backup magic/short header".to_string());
+    }
+    let n = u16::from_le_bytes([data[4], data[5]]) as usize;
+    if n > ROM_OVERRIDE_MAX_FRAGMENTS {
+        return Err(format!("romOverride backup count {n} > 256"));
+    }
+    let mut pos = 6usize;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        if pos + 2 > data.len() {
+            return Err(format!("romOverride backup truncated at entry {i} length"));
+        }
+        let len = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+        pos += 2;
+        if pos + len > data.len() {
+            return Err(format!("romOverride backup truncated at entry {i} data"));
+        }
+        let raw = data[pos..pos + len].to_vec();
+        pos += len;
+        let f = RomOverrideFrag::decode(&raw)
+            .map_err(|e| format!("romOverride backup entry {i}: {e}"))?;
+        out.push(f);
+    }
+    if pos != data.len() {
+        return Err(format!(
+            "romOverride backup has {} trailing bytes",
+            data.len() - pos
+        ));
+    }
+    Ok(out)
+}
+
+fn romoverride_backup_path(gpu_id: &str) -> std::path::PathBuf {
+    let mut h = Sha256::new();
+    h.update(gpu_id.as_bytes());
+    let d = h.finalize();
+    let tag: String = d[..8].iter().map(|b| format!("{b:02x}")).collect();
+    std::env::temp_dir().join(format!("ssdiag-pascal-romoverride-backup-{tag}.bin"))
+}
+
+/// nvoc romOverride 片段值名（`romOverride00..FF`，大写两位十六进制；
+/// 对齐 nvoc `core/src/vbios_override.rs` 的 `format!("romOverride{i:02X}")`）。
+fn rom_override_fragment_name(i: u8) -> String {
+    format!("{ROM_OVERRIDE_PREFIX}{i:02X}")
+}
+
+/// nvoc/mVolt 旧三位命名（`romOverride000..999`，跨版本残留清理）。
+fn rom_override_legacy_name(i: u32) -> String {
+    format!("{ROM_OVERRIDE_PREFIX}{i:03}")
+}
+
+/// `--pascal-unlock-clear` 清空的完整值名集合：先两位大写十六进制链
+/// （驱动消费面 00..FF），再旧三位名（000..999），与 nvoc
+/// `clear_romoverride_all` 逐项一致。
+pub fn rom_override_clear_names() -> Vec<String> {
+    let mut out = Vec::with_capacity(0x100 + 1000);
+    for i in 0u8..=0xFF {
+        out.push(rom_override_fragment_name(i));
+    }
+    for i in 0..1000u32 {
+        out.push(rom_override_legacy_name(i));
+    }
+    out
+}
+
+/// Delete/restore all persistent registry overrides for one GPU: whole
+/// `vbios` value, `romOverride00..FF`, legacy 3-digit names, and any probe
+/// backup chain. Shared by `--pascal-unlock-clear` (GPU-independent) and
+/// `--pascal-reset-default` (before the in-system bus reset).
+fn clear_gpu_overrides(t: &str, gpu: &Gpu) -> i32 {
+    let (hk, key) = match open_display_key_for(gpu, KEY_READ | KEY_WRITE) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{t} {e}");
+            return 1;
+        }
+    };
+    let mut rc = 0;
+    match reg_delete_value_verified(hk, PASCAL_VBIOS_VALUE) {
+        Ok(true) => println!("{t} {}: vbios override value removed and verified absent ({key})", gpu.id),
+        Ok(false) => println!("{t} {}: no vbios value present ({key}) - nothing to clear", gpu.id),
+        Err(e) => {
+            eprintln!("{t} {}: {e}", gpu.id);
+            rc = 1;
+        }
+    }
+    // restore a pre-existing user vbios value if the probe phase backed one up
+    let bak = vbios_backup_path(&gpu.id);
+    if bak.exists() {
+        match std::fs::read(&bak) {
+            Ok(data) => match reg_set_binary_verified(hk, PASCAL_VBIOS_VALUE, &data) {
+                Ok(()) => {
+                    println!(
+                        "{t} {}: restored the backed-up pre-existing vbios value ({} B) from {}",
+                        gpu.id,
+                        data.len(),
+                        bak.display()
+                    );
+                    let _ = std::fs::remove_file(&bak);
+                }
+                Err(e) => {
+                    eprintln!(
+                        "{t} {}: restoring the backed-up vbios value FAILED: {e}",
+                        gpu.id
+                    );
+                    rc = 1;
+                }
+            },
+            Err(e) => {
+                eprintln!("{t} {}: cannot read backup {}: {e}", gpu.id, bak.display());
+                rc = 1;
+            }
+        }
+    }
+    // romOverride00..FF (nvoc fragment lane; uppercase hex names) plus
+    // nvoc's legacy 3-digit romOverride000..999 leftovers. Fail-closed:
+    // any delete error (not "already absent") is reported and fails the run.
+    let mut cleared = 0u32;
+    let mut failed = 0u32;
+    for name in rom_override_clear_names() {
+        match reg_delete_value_verified(hk, &name) {
+            Ok(true) => cleared += 1,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("{t} {}: {e}", gpu.id);
+                failed += 1;
+            }
+        }
+    }
+    if cleared > 0 {
+        println!("{t} {}: removed {cleared} romOverride fragment value(s)", gpu.id);
+    }
+    if failed > 0 {
+        rc = 1;
+    }
+    // Restore a pre-existing romOverride chain backed up by the probe
+    // phase (nvoc merge semantics preserve unrelated user fragments).
+    let fb = romoverride_backup_path(&gpu.id);
+    if fb.exists() {
+        if failed > 0 {
+            eprintln!(
+                "{t} {}: keeping romOverride backup {} because clearing failed",
+                gpu.id,
+                fb.display()
+            );
+            rc = 1;
+        } else {
+            match std::fs::read(&fb) {
+                Ok(data) => match decode_rom_override_backup(&data) {
+                    Ok(chain) => {
+                        let raw: Vec<Vec<u8>> =
+                            chain.into_iter().map(|f| f.raw).collect();
+                        match write_rom_override_chain_raw(hk, &raw) {
+                            Ok(()) => {
+                                println!(
+                                    "{t} {}: restored {} backed-up romOverride fragment(s) from {}",
+                                    gpu.id,
+                                    raw.len(),
+                                    fb.display()
+                                );
+                                let _ = std::fs::remove_file(&fb);
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "{t} {}: restoring backed-up romOverride chain FAILED: {e}",
+                                    gpu.id
+                                );
+                                rc = 1;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "{t} {}: cannot decode romOverride backup {}: {e}",
+                            gpu.id,
+                            fb.display()
+                        );
+                        rc = 1;
+                    }
+                },
+                Err(e) => {
+                    eprintln!(
+                        "{t} {}: cannot read romOverride backup {}: {e}",
+                        gpu.id,
+                        fb.display()
+                    );
+                    rc = 1;
+                }
+            }
+        }
+    }
+    unsafe { crate::reg::RegCloseKey(hk) };
+    rc
 }
 
 /// `--pascal-unlock-clear`：GPU-independent 恢复入口（与 nvoc reset-vbios-override 同角色）。
@@ -4518,81 +8162,711 @@ pub fn run_clear(select: Option<&str>) -> i32 {
     }
     let mut selected: Vec<Gpu> = all_gpus;
     if let Some(filter) = select {
-        selected.retain(|g| gpu_id_matches_select(&g.id, filter));
+        selected.retain(|g| gpu_matches_select(g, filter));
         if selected.is_empty() {
             eprintln!("--select {filter:?}: no NVIDIA function matches");
             return 2;
         }
     }
+    if selected.len() != 1 {
+        eprintln!(
+            "{t} REFUSED: --pascal-unlock-clear needs exactly one card but {} matched - \
+             pass --select with a unique DeviceID substring (multi-GPU safety: the clear \
+             must never touch another card)",
+            selected.len()
+        );
+        return 2;
+    }
     let mut rc = 0;
     for gpu in &selected {
-        let (hk, key) = match open_display_key_for(gpu, KEY_READ | KEY_WRITE) {
+        let one = clear_gpu_overrides(&t, gpu);
+        if one != 0 && rc == 0 {
+            rc = one;
+        }
+    }
+    rc
+}
+
+/// `--pascal-reset-default`：in-system return to stock defaults.
+/// 1) clear persistent `vbios`/`romOverride*` overrides (restoring backups),
+/// 2) PnP-disable the target GPU (HDMI-audio guard applied),
+/// 3) pulse the upstream bridge SBR and assert a cold GPU
+///    (`EN_SW_OVERRIDE=0`, `PTOP_SCRATCH1.DEVINIT_COMPLETED=0`, BAR0 alive),
+/// 4) re-enable the device and verify the stock TPC topology via read-back.
+/// This is the recoverable inverse of `--pascal-unlock` / registry override
+/// delivery when a full reboot/power cycle is undesirable.
+pub fn run_reset_default(select: Option<&str>) -> i32 {
+    let t = tag("PASCAL-RESET-DEFAULT:");
+    let (all_gpus, skipped) = match discover_gpus() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if all_gpus.is_empty() {
+        eprintln!("{t} no NVIDIA display adapter found");
+        for line in &skipped {
+            eprintln!("  skipped {line}");
+        }
+        return 2;
+    }
+    let mut selected: Vec<Gpu> = all_gpus;
+    if let Some(filter) = select {
+        selected.retain(|g| gpu_matches_select(g, filter));
+        if selected.is_empty() {
+            eprintln!("--select {filter:?}: no NVIDIA function matches");
+            return 2;
+        }
+    }
+    if selected.len() != 1 {
+        eprintln!(
+            "{t} REFUSED: --pascal-reset-default needs exactly one card but {} matched - \
+             pass --select with a unique DeviceID substring (multi-GPU safety: the reset \
+             must never touch another card)",
+            selected.len()
+        );
+        return 2;
+    }
+    let mut gpus = selected;
+    let gpu = &gpus[0];
+    // 1. Remove persistent registry overrides FIRST so the driver reload after
+    //    the SBR cannot consume a stale patched image/fragment chain.
+    println!("{t} {}: clearing persistent vbios/romOverride overrides ...", gpu.id);
+    let clear_rc = clear_gpu_overrides(&t, gpu);
+    if clear_rc != 0 {
+        eprintln!(
+            "{t} REFUSED: clearing persistent overrides failed (rc {clear_rc}) - \
+             no GPU reset performed; finish with --pascal-unlock-clear first"
+        );
+        return clear_rc;
+    }
+    let Some(bdf) = gpu.bdf else {
+        eprintln!(
+            "{t} REFUSED: {} has no PnP BDF (ECAM config/SBR needed)",
+            gpu.id
+        );
+        return 2;
+    };
+    let devid = dev_id_from(&gpu.id);
+    let preopened = match require_admin_or_borrowed() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let drv = match ensure_driver(preopened) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let _dropped = crate::recover_bar0_and_gate(&mut gpus, |g| {
+        crate::bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!(
+            "{t} REFUSED: target GPU was dropped during BAR0 recovery - no device left to act on"
+        );
+        return 2;
+    }
+    let gpu = &gpus[0];
+    let Some((bar0_base, win, boot0)) = walk_candidates(drv.as_ref(), gpu) else {
+        eprintln!(
+            "{t} REFUSED: {}: no candidate range decoded as an NVIDIA PMC - cannot verify SBR",
+            gpu.id
+        );
+        return 2;
+    };
+    if boot0 == 0xffff_ffff || boot0 == 0 {
+        eprintln!("{t} REFUSED: PMC_BOOT_0={boot0:#010x} unreadable (BAR0 dead)");
+        return 2;
+    }
+    let die = (boot0 >> 20) & 0xfff;
+    let Some(geom) = unlock_die(die) else {
+        eprintln!(
+            "{t} REFUSED: {}: PMC_BOOT_0={boot0:#010x} die={die:#05x} has no validated \
+             Pascal geometry",
+            gpu.id
+        );
+        return 2;
+    };
+    let devid_u16 = devid.unwrap_or(0);
+    match UNLOCK_EVIDENCE_IDS.iter().find(|(d, _)| *d == devid_u16) {
+        None => {
+            eprintln!(
+                "{t} REFUSED: {}: device id 10de:{devid_u16:04x} is not in the evidence-backed \
+                 allowlist - refusing to reset an unvalidated SKU",
+                gpu.id
+            );
+            return 2;
+        }
+        Some((_, evidence_die)) if *evidence_die != die => {
+            eprintln!(
+                "{t} REFUSED: {}: device id 10de:{devid_u16:04x} is pinned to die \
+                 {evidence_die:#05x} but PMC_BOOT_0={boot0:#010x} reports {die:#05x} - \
+                 identity mismatch",
+                gpu.id
+            );
+            return 2;
+        }
+        Some(_) => {}
+    }
+    println!(
+        "{t} {} {} (10de:{devid_u16:04x}) bar0={bar0_base:#x} PMC_BOOT_0={boot0:#010x}",
+        gpu.id, geom.name
+    );
+    // 4 KiB endpoint config snapshot for SBR restore + FPB snapshot for ECAM
+    // rescue if the BAR dies on disable (issue #472 pattern).
+    let cfg_win = match ecam_config_window(drv.as_ref(), bdf) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: ECAM: {e}");
+            return 2;
+        }
+    };
+    let mut snap = vec![0u32; 0x400];
+    for i in 0..0x400 {
+        snap[i] = cfg_win.read32((i * 4) as u32);
+    }
+    if snap[0] == 0xffff_ffff || snap[0] == 0 || (snap[0] & 0xffff) != 0x10de {
+        eprintln!("{t} REFUSED: endpoint ECAM ID {:#010x} invalid", snap[0]);
+        return 2;
+    }
+    println!(
+        "  config: id={:#010x} cmd={:#06x} bar0={:#010x} (4 KiB snapshot)",
+        snap[0],
+        snap[1] & 0xffff,
+        snap[4]
+    );
+    let fpb = match capture_parent_fpb_snapshots(drv.as_ref(), gpu.devinst) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{t} REFUSED: FPB snapshot failed: {e}");
+            return 2;
+        }
+    };
+    let mut audio = AudioGuard::new();
+    let mut guard = ReenableGuard { id: &gpu.id, active: true };
+    if let Err(e) = disable_gpu_for_bus_reset(gpu, bdf, &mut audio) {
+        eprintln!("{t} REFUSED: {e}");
+        return 2;
+    }
+    // 2. ECAM rescue if BAR0 died under the disable (issue #472 pattern)
+    if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+        println!(
+            "  ECAM-RESCUE: BAR0 dead after disable (PMC_BOOT_0={}) - restoring MEM decode ...",
+            crate::hx32(win.read32(0))
+        );
+        let rep = ecam_rescue_card(drv.as_ref(), gpu, bar0_base, &fpb);
+        for line in &rep.lines {
+            println!("  {line}");
+        }
+        if let Some(err) = &rep.error {
+            eprintln!("  ECAM-RESCUE FAILED: {err}");
+            return 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+            eprintln!("  ECAM-RESCUE FAILED: BAR0 still dead after rescue");
+            return 1;
+        }
+    }
+    // 3. Upstream bridge validation + SBR (same hot-plug refusal as replay).
+    let chain = parent_chain_bdfs(gpu.devinst);
+    let Some(pbdf) = chain.first().copied() else {
+        eprintln!("{t} REFUSED: no PCI parent bridge found");
+        return 2;
+    };
+    let pwin = match ecam_config_window(drv.as_ref(), pbdf) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: parent bridge ECAM: {e}");
+            return 2;
+        }
+    };
+    let pcfg = read_pci_cfg_view(pbdf, &|off| pwin.read32(off));
+    if !pcfg.is_bridge() {
+        eprintln!(
+            "{t} REFUSED: parent {} is not a PCIe bridge (class {:#x})",
+            bdf_str(pbdf),
+            pcfg.class_rev
+        );
+        return 2;
+    }
+    match bridge_slot_caps(&pwin) {
+        Some((slot_cap, slot_ctl_status)) if slot_is_hotplug(slot_cap) => {
+            eprintln!(
+                "{t} REFUSED: upstream bridge {} PCIe slot reports hot-plug support \
+                 (slot_cap={slot_cap:#x} slot_ctl_status={slot_ctl_status:#x}) - refusing \
+                 to pulse SBR on a hot-plug slot (PR #665 safeguard)",
+                bdf_str(pbdf)
+            );
+            return 2;
+        }
+        Some((slot_cap, slot_ctl_status)) => println!(
+            "  slot: upstream {} slot_cap={slot_cap:#x} slot_ctl/status={slot_ctl_status:#x} \
+             (no hot-plug)",
+            bdf_str(pbdf)
+        ),
+        None => println!(
+            "  slot: upstream {} has no PCIe capability (no hot-plug)",
+            bdf_str(pbdf)
+        ),
+    }
+    if let Err(code) = sbr_cycle(
+        &t,
+        "reset-default",
+        &gpu.id,
+        &pwin,
+        pbdf,
+        &cfg_win,
+        &snap,
+        devid,
+        &win,
+        boot0,
+    ) {
+        return code;
+    }
+    // SBR + config restore + cold assertions (EN_SW_OVERRIDE=0,
+    // PTOP_SCRATCH1.DEVINIT_COMPLETED=0, BAR0 alive) passed above.
+    let note = reenable_device_if_disabled(&gpu.id);
+    if let Some(n) = note {
+        println!("  {n}");
+    } else {
+        println!("  pnp: re-enable requested (device was enabled by PnP state)");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let mut healthy = false;
+    let mut last_state = None;
+    for _ in 0..50 {
+        if let Some((st, prob)) = pnp_devnode_status_by_id(&gpu.id) {
+            last_state = Some((st, prob));
+            if prob == 0 && st & 0x8 != 0 {
+                healthy = true;
+                println!("  pnp: enabled (status={st:#010x} problem=0 DN_STARTED)");
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !healthy {
+        eprintln!(
+            "{t} FAILED: GPU did not reach problem=0 after reset+enable ({}); \
+             full reboot/power cycle may be required",
+            crate::pnp_state_desc(last_state)
+        );
+        return 1;
+    }
+    guard.active = false;
+    // 4. Post-enable read-back: EN_SW_OVERRIDE must be 0 and GPC_FS must show
+    //    the stock topology described by the fuse-loaded OPT_TPC_DISABLE.
+    let en_sw = win.read32(EN_SW_OVERRIDE);
+    let opt_tpc = win.read32(OPT_TPC_DISABLE);
+    let mut bad: Vec<String> = Vec::new();
+    if en_sw != 0 {
+        bad.push(format!(
+            "EN_SW_OVERRIDE after reset: got {en_sw:#x} want 0"
+        ));
+    }
+    if poison(opt_tpc) {
+        bad.push(format!("OPT_TPC_DISABLE unreadable after reset: {opt_tpc:#010x}"));
+    }
+    let mut valid_mask = 0u32;
+    for (g, &w) in geom.widths.iter().enumerate() {
+        valid_mask |= (((1u32 << w) - 1) as u32) << (geom.slot_bits * g as u32);
+    }
+    if !poison(opt_tpc) && opt_tpc & !valid_mask != 0 {
+        bad.push(format!(
+            "OPT_TPC_DISABLE={opt_tpc:#010x} has bits outside the {} geometry",
+            geom.name
+        ));
+    }
+    let mut gpc_fs_vals: Option<Vec<u32>> = None;
+    for _ in 0..50 {
+        let pmc = win.read32(PMC_ENABLE);
+        if pmc & 0x1000 != 0 {
+            let vals: Vec<u32> = (0..geom.widths.len())
+                .map(|g| win.read32(GPC_FS_BASE + g as u32 * GPC_FS_STRIDE + GPC_FS_OFF))
+                .collect();
+            if vals.iter().all(|&v| !poison(v)) {
+                gpc_fs_vals = Some(vals);
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let Some(vals) = &gpc_fs_vals {
+        if !poison(opt_tpc) && opt_tpc & !valid_mask == 0 {
+            for (g, &width) in geom.widths.iter().enumerate() {
+                let mask = (1u32 << width) - 1;
+                let disabled =
+                    (opt_tpc >> (geom.slot_bits * g as u32)) & mask;
+                let want = width as u32 - disabled.count_ones();
+                let got = vals[g] & 0xff;
+                if got != want {
+                    bad.push(format!(
+                        "GPC{g}_FS visible TPCs: got {got} (raw {:#010x}) want {want} from \
+                         OPT_TPC_DISABLE={opt_tpc:#010x}",
+                        vals[g]
+                    ));
+                }
+            }
+        }
+    } else {
+        bad.push(format!(
+            "GPC_FS still unreadable after re-enable (PMC_ENABLE={:#010x}); \
+             verify stock SM count with GPU-Z/CUDA",
+            win.read32(PMC_ENABLE)
+        ));
+    }
+    let active_tpcs = geom
+        .widths
+        .iter()
+        .map(|&w| w as u32)
+        .sum::<u32>()
+        .saturating_sub(opt_tpc.count_ones());
+    let active_sms = active_tpcs * geom.sm_per_tpc;
+    println!(
+        "  reset-default readback: EN_SW_OVERRIDE={en_sw:#x} OPT_TPC_DISABLE={opt_tpc:#x} \
+         GPC_FS={:?} -> stock {} TPC / {} SM",
+        gpc_fs_vals.as_deref().unwrap_or(&[]),
+        active_tpcs,
+        active_sms
+    );
+    audio.restore();
+    if !bad.is_empty() {
+        for b in &bad {
+            eprintln!("{t} READBACK MISMATCH: {b}");
+        }
+        eprintln!(
+            "{t} FAILED: reset did not verify stock defaults - read-back is the only criterion"
+        );
+        return 1;
+    }
+    println!(
+        "{}",
+        green("  PASCAL-RESET-DEFAULT DONE: persistent overrides cleared, SBR restored stock volatile state; verify SM count with GPU-Z / CUDA")
+    );
+    0
+}
+
+/// `--pascal-pmu-dmem-dump A-B`: standalone read-only PMU DMEM diagnostic.
+/// Works while the GPU is in the code-43 probe-refusal state (does not run
+/// stock_snapshot or touch the device state). Scans 0x0..0x1000 for the
+/// BRSS/SSRB marker across all Falcon DMEM port encodings and dumps the
+/// requested range in the encoding that found the marker (else shift=0
+/// aincr=0). No writes (except the DMEMC read pointer).
+pub fn run_pmu_dmem_dump(select: Option<&str>, lo: u32, hi: u32) -> i32 {
+    let t = tag("PMU-DMEM-DUMP:");
+    let (all_gpus, skipped) = match discover_gpus() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if all_gpus.is_empty() {
+        eprintln!("{t} no NVIDIA display adapter found");
+        for line in &skipped {
+            eprintln!("  skipped {line}");
+        }
+        return 2;
+    }
+    let mut selected: Vec<Gpu> = all_gpus;
+    if let Some(filter) = select {
+        selected.retain(|g| gpu_matches_select(g, filter));
+        if selected.is_empty() {
+            eprintln!("--select {filter:?}: no NVIDIA function matches");
+            return 2;
+        }
+    }
+    if selected.len() != 1 {
+        eprintln!(
+            "{t} REFUSED: --pascal-pmu-dmem-dump needs exactly one card but {} matched - \
+             pass --select with a unique bus/BDF/DeviceID",
+            selected.len()
+        );
+        return 2;
+    }
+    let mut gpus = selected;
+    let preopened = match require_admin_or_borrowed() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let drv = match ensure_driver(preopened) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let _dropped = crate::recover_bar0_and_gate(&mut gpus, |g| {
+        crate::bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!("{t} REFUSED: target GPU was dropped during BAR0 recovery");
+        return 2;
+    }
+    let gpu = &gpus[0];
+    let Some((bar0_base, win, boot0)) = walk_candidates(drv.as_ref(), gpu) else {
+        eprintln!(
+            "{t} REFUSED: {}: no candidate range decoded as an NVIDIA PMC",
+            gpu.id
+        );
+        return 2;
+    };
+    if boot0 == 0xffff_ffff || boot0 == 0 {
+        eprintln!("{t} REFUSED: PMC_BOOT_0={boot0:#010x} unreadable (BAR0 dead)");
+        return 2;
+    }
+    let die = (boot0 >> 20) & 0xfff;
+    let geom = unlock_die(die);
+    println!(
+        "{t} {} {} bar0={bar0_base:#x} PMC_BOOT_0={boot0:#010x}",
+        gpu.id,
+        geom.map(|g| g.name).unwrap_or("unknown-Pascal")
+    );
+    println!(
+        "  PMU state: CPUCTL={:#010x} EXEC_CTL={:#010x} SCTL={:#010x} PMC_ENABLE={:#010x} \
+         EN_SW_OVERRIDE={:#010x} PTOP_SCRATCH1={:#010x}",
+        win.read32(PMU_CPUCTL),
+        win.read32(PMU_EXEC_CTL),
+        win.read32(PMU_SCTL),
+        win.read32(PMC_ENABLE),
+        win.read32(EN_SW_OVERRIDE),
+        win.read32(PTOP_SCRATCH1),
+    );
+    let encs = [(0u32, 0u32), (0, 0x0200_0000), (2, 0), (2, 0x0200_0000)];
+    let mut best_enc: Option<(u32, u32)> = None;
+    for (shift, aincr) in encs {
+        let blob = match pmu_dmem_read(&win, 0x0, 0x1000, shift, aincr) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("{t} {e}");
-                rc = 1;
+                eprintln!("  enc shift={shift} aincr={aincr:#x}: read failed: {e}");
                 continue;
             }
         };
-        match reg_delete_value_verified(hk, PASCAL_VBIOS_VALUE) {
-            Ok(true) => println!("{t} {}: vbios override value removed and verified absent ({key})", gpu.id),
-            Ok(false) => println!("{t} {}: no vbios value present ({key}) - nothing to clear", gpu.id),
-            Err(e) => {
-                eprintln!("{t} {}: {e}", gpu.id);
-                rc = 1;
+        let mut hits: Vec<(usize, &[u8])> = Vec::new();
+        for pat in [b"BRSS".as_slice(), b"SSRB".as_slice()] {
+            let mut start = 0usize;
+            while let Some(p) = blob[start..].windows(4).position(|w| w == pat) {
+                let rel = start + p;
+                hits.push((rel, pat));
+                start = rel + 1;
             }
         }
-        // restore a pre-existing user vbios value if the probe phase backed one up
-        let bak = vbios_backup_path(&gpu.id);
-        if bak.exists() {
-            match std::fs::read(&bak) {
-                Ok(data) => match reg_set_binary_verified(hk, PASCAL_VBIOS_VALUE, &data) {
-                    Ok(()) => {
-                        println!(
-                            "{t} {}: restored the backed-up pre-existing vbios value ({} B) from {}",
-                            gpu.id,
-                            data.len(),
-                            bak.display()
-                        );
-                        let _ = std::fs::remove_file(&bak);
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "{t} {}: restoring the backed-up vbios value FAILED: {e}",
-                            gpu.id
-                        );
-                        rc = 1;
-                    }
-                },
-                Err(e) => {
-                    eprintln!("{t} {}: cannot read backup {}: {e}", gpu.id, bak.display());
-                    rc = 1;
+        if hits.is_empty() {
+            let nonzero = blob.chunks_exact(4).filter(|d| d.iter().any(|&b| b != 0)).count();
+            eprintln!(
+                "  enc shift={shift} aincr={aincr:#x}: scan 0x0..0x1000 no BRSS/SSRB marker ({nonzero} nonzero dwords)"
+            );
+        } else {
+            for (rel, pat) in &hits {
+                let pat_s = std::str::from_utf8(pat).unwrap_or("????");
+                let mut extra = String::new();
+                if rel + 0x54 <= blob.len() {
+                    let h0 = &blob[rel + 0x24..rel + 0x34];
+                    let h1 = &blob[rel + 0x44..rel + 0x54];
+                    extra = format!(
+                        " H0={} H1={}",
+                        h0.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                        h1.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                    );
+                }
+                eprintln!(
+                    "  enc shift={shift} aincr={aincr:#x}: marker {pat_s:?} @DMEM {rel:#x}{extra}"
+                );
+                if best_enc.is_none() {
+                    best_enc = Some((shift, aincr));
                 }
             }
         }
-        // romOverride00..FF leftovers (nvoc fragment lane)
-        let mut cleared = 0u32;
-        let mut failed = 0u32;
-        for i in 0..=0xFFu32 {
-            let name = format!("romOverride{i:02}");
-            match reg_delete_value_verified(hk, &name) {
-                Ok(true) => cleared += 1,
-                Ok(false) => {}
-                Err(e) => {
-                    eprintln!("{t} {}: {e}", gpu.id);
-                    failed += 1;
-                }
-            }
-        }
-        if cleared > 0 {
-            println!("{t} {}: removed {cleared} romOverride fragment value(s)", gpu.id);
-        }
-        if failed > 0 {
-            rc = 1;
-        }
-        unsafe { crate::reg::RegCloseKey(hk) };
     }
-    rc
+    let (shift, aincr) = best_enc.unwrap_or((0, 0));
+    println!(
+        "  dump {lo:#x}..{hi:#x} using enc shift={shift} aincr={aincr:#x}{}:",
+        if best_enc.is_some() { " (marker encoding)" } else { " (fallback)" }
+    );
+    match pmu_dmem_read(&win, lo, hi - lo, shift, aincr) {
+        Ok(blob) => {
+            for row in (0..blob.len()).step_by(32) {
+                let chunk = &blob[row..blob.len().min(row + 32)];
+                let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+                let ascii: String = chunk
+                    .iter()
+                    .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
+                    .collect();
+                println!(
+                    "  {:#06x}: {:<95}  {}",
+                    lo + row as u32,
+                    hex.join(" "),
+                    ascii
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!("{t} dump failed: {e}");
+            return 1;
+        }
+    }
+    0
+}
+
+/// `--pascal-pmu-imem-dump A-B`: standalone read-only PMU IMEM diagnostic.
+/// Mirrors `--pascal-pmu-dmem-dump` (works in the code-43 state, no
+/// stock_snapshot) and dumps both the non-secure and secure (bit28) Falcon
+/// IMEM banks for the requested range. Only writes the IMEMC read pointer.
+pub fn run_pmu_imem_dump(select: Option<&str>, lo: u32, hi: u32) -> i32 {
+    let t = tag("PMU-IMEM-DUMP:");
+    let (all_gpus, skipped) = match discover_gpus() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if all_gpus.is_empty() {
+        eprintln!("{t} no NVIDIA display adapter found");
+        for line in &skipped {
+            eprintln!("  skipped {line}");
+        }
+        return 2;
+    }
+    let mut selected: Vec<Gpu> = all_gpus;
+    if let Some(filter) = select {
+        selected.retain(|g| gpu_matches_select(g, filter));
+        if selected.is_empty() {
+            eprintln!("--select {filter:?}: no NVIDIA function matches");
+            return 2;
+        }
+    }
+    if selected.len() != 1 {
+        eprintln!(
+            "{t} REFUSED: --pascal-pmu-imem-dump needs exactly one card but {} matched - \
+             pass --select with a unique bus/BDF/DeviceID",
+            selected.len()
+        );
+        return 2;
+    }
+    let mut gpus = selected;
+    let preopened = match require_admin_or_borrowed() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let drv = match ensure_driver(preopened) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let _dropped = crate::recover_bar0_and_gate(&mut gpus, |g| {
+        crate::bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!("{t} REFUSED: target GPU was dropped during BAR0 recovery");
+        return 2;
+    }
+    let gpu = &gpus[0];
+    let Some((bar0_base, win, boot0)) = walk_candidates(drv.as_ref(), gpu) else {
+        eprintln!(
+            "{t} REFUSED: {}: no candidate range decoded as an NVIDIA PMC",
+            gpu.id
+        );
+        return 2;
+    };
+    if boot0 == 0xffff_ffff || boot0 == 0 {
+        eprintln!("{t} REFUSED: PMC_BOOT_0={boot0:#010x} unreadable (BAR0 dead)");
+        return 2;
+    }
+    let die = (boot0 >> 20) & 0xfff;
+    let geom = unlock_die(die);
+    println!(
+        "{t} {} {} bar0={bar0_base:#x} PMC_BOOT_0={boot0:#010x}",
+        gpu.id,
+        geom.map(|g| g.name).unwrap_or("unknown-Pascal")
+    );
+    println!(
+        "  PMU state: CPUCTL={:#010x} DMACTL={:#010x} SCTL={:#010x} PMC_ENABLE={:#010x} \
+         EN_SW_OVERRIDE={:#010x} PTOP_SCRATCH1={:#010x}",
+        win.read32(PMU_CPUCTL),
+        win.read32(PMU_EXEC_CTL),
+        win.read32(PMU_SCTL),
+        win.read32(PMC_ENABLE),
+        win.read32(EN_SW_OVERRIDE),
+        win.read32(PTOP_SCRATCH1),
+    );
+    println!(
+        "  PMU Falcon: HWCFG={:#010x} HWCFG2={:#010x} ENGINE_RESET={:#010x} \
+         IMEM_PLM={:#010x} CPLM={:#010x} SCTL_PLM={:#010x}",
+        win.read32(0x0010_A108), // FALCON_HWCFG
+        win.read32(0x0010_A0F4), // FALCON_HWCFG2
+        win.read32(PMU_ENGINE_RESET),
+        win.read32(PMU_IMEM_PLM),
+        win.read32(PMU_CPLM),
+        win.read32(PMU_SCTL_PLM),
+    );
+    println!(
+        "  PMU IMEMC raw before dump={:#010x} (status bits: bit31 scrubber, bit30 fail, \
+         bit29 lockdown, bit28 secret)",
+        win.read32(PMU_IMEMC)
+    );
+    for (secure, label) in [(false, "non-secure"), (true, "secure(bit28)")] {
+        let ptr_blob = match pmu_imem_read(&win, lo, hi - lo, secure) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("  IMEM {label}: ptr read failed: {e}");
+                continue;
+            }
+        };
+        let aincr_blob = pmu_imem_read_aincr(&win, lo, hi - lo, secure).unwrap_or_default();
+        let digest = |b: &[u8]| -> String {
+            let dwords = b.len() / 4;
+            let mut nonzero = 0usize;
+            let mut scrub = 0usize;
+            for d in b.chunks_exact(4) {
+                let v = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+                if v != 0 {
+                    nonzero += 1;
+                }
+                if v == 0xDEAD_5EC2 {
+                    scrub += 1;
+                }
+            }
+            format!("{nonzero}/{dwords} nonzero, {scrub} DEAD5EC2, first={:#010x}", first_dword(b))
+        };
+        let same = ptr_blob == aincr_blob;
+        println!(
+            "  IMEM {label} {lo:#x}..{hi:#x}: ptr[{}] aincr[{}] {}",
+            digest(&ptr_blob),
+            digest(&aincr_blob),
+            if same { "IDENTICAL" } else { "DIFFER (dumping aincr)" }
+        );
+        let blob = if same { &ptr_blob } else { &aincr_blob };
+        for row in (0..blob.len()).step_by(32) {
+            let chunk = &blob[row..blob.len().min(row + 32)];
+            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+            let ascii: String = chunk
+                .iter()
+                .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
+                .collect();
+            println!(
+                "  {:#06x}: {:<95}  {}",
+                lo + row as u32,
+                hex.join(" "),
+                ascii
+            );
+        }
+    }
+    0
+}
+
+fn first_dword(b: &[u8]) -> u32 {
+    if b.len() >= 4 {
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    } else {
+        0
+    }
 }
 
 // --- 单元测试：Windows 事务辅助（离线） -------------------------------------
@@ -4601,6 +8875,31 @@ pub fn run_clear(select: Option<&str>) -> i32 {
 mod win_tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn rom_override_clear_names_hex_and_legacy() {
+        assert_eq!(rom_override_fragment_name(0x00), "romOverride00");
+        assert_eq!(rom_override_fragment_name(0x0A), "romOverride0A");
+        assert_eq!(rom_override_fragment_name(0x10), "romOverride10");
+        assert_eq!(rom_override_fragment_name(0xFF), "romOverrideFF");
+        assert_eq!(rom_override_legacy_name(0), "romOverride000");
+        assert_eq!(rom_override_legacy_name(999), "romOverride999");
+        let names = rom_override_clear_names();
+        assert_eq!(names.len(), 0x100 + 1000);
+        let uniq: std::collections::BTreeSet<&str> =
+            names.iter().map(String::as_str).collect();
+        assert_eq!(uniq.len(), names.len(), "romOverride clear names must be unique");
+        for i in 0u8..=0xFF {
+            assert!(names.contains(&format!("romOverride{i:02X}")));
+        }
+        for i in 0..1000u32 {
+            assert!(names.contains(&format!("romOverride{i:03}")));
+        }
+        assert!(!names.contains(&"romOverride1000".to_string()));
+        // No decimal / lowercase leftovers from the old formatting bug.
+        assert!(names.contains(&"romOverride0A".to_string()));
+        assert!(!names.contains(&"romOverride0a".to_string()));
+    }
 
     #[test]
     fn rom_pcir_ok_accepts_and_rejects() {
@@ -4912,5 +9211,105 @@ mod win_tests {
         // 用已验语义的 reg_get/reg_set 由 mock 覆盖；此测试验证参数校验路径。
         let bad = reg_open_class_key("SOFTWARE\\ssdiag-tests-nonexistent", KEY_READ);
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn romoverride_fragment_layout_decode_and_diff_reconstruct() {
+        // Exact nvoc layout: BE u32 version gate A, u8 gate B, LE u32 offset,
+        // u8 len, data. Wildcard gates are all zero.
+        let f = RomOverrideFrag::new_wildcard(0x1234, &[0xAA, 0xBB]).unwrap();
+        assert_eq!(f.raw, vec![0, 0, 0, 0, 0, 0x34, 0x12, 0, 0, 2, 0xAA, 0xBB]);
+        let d = RomOverrideFrag::decode(&f.raw).unwrap();
+        assert_eq!(d, f);
+        assert_eq!((d.offset, d.data.as_slice()), (0x1234, &[0xAA, 0xBB][..]));
+        assert_eq!((d.gate_a, d.gate_b), ([0; 4], 0));
+        assert!(RomOverrideFrag::new_wildcard(0, &[]).is_err());
+        assert!(RomOverrideFrag::new_wildcard(0, &vec![0u8; 247]).is_err());
+        assert!(RomOverrideFrag::decode(&[0u8; 9]).is_err());
+        assert!(RomOverrideFrag::decode(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1]).is_err());
+        let mut trailing = f.raw.clone();
+        trailing.push(0xFF);
+        assert!(RomOverrideFrag::decode(&trailing).is_err());
+
+        // Diff splits a long run at 246 B and reconstructs target exactly.
+        let mut stock = vec![0x11u8; 0x1000];
+        stock[0x10..0x20].copy_from_slice(&[0x22; 16]);
+        let mut target = stock.clone();
+        for b in &mut target[0x20..0x20 + 300] {
+            *b = 0x33;
+        }
+        target[0x800] = 0x44;
+        let frags = build_rom_override_fragments(&stock, &target).unwrap();
+        assert_eq!(frags.len(), 3); // 246 + 54 + 1
+        assert_eq!(frags[0].offset, 0x20);
+        assert_eq!(frags[0].data.len(), 246);
+        assert_eq!(frags[1].offset, 0x20 + 246);
+        assert_eq!(frags[1].data.len(), 54);
+        assert_eq!(frags[2].offset, 0x800);
+        for f in &frags {
+            assert!(f.raw.len() <= 256 && f.raw.len() >= 10);
+            assert_eq!((f.gate_a, f.gate_b), ([0; 4], 0));
+        }
+        assert_eq!(apply_rom_override_fragments(&stock, &frags).unwrap(), target);
+        assert!(build_rom_override_fragments(&stock, &stock).is_err());
+
+        // Scattered diffs >256 runs coalesce into <=256 fragments covering
+        // the whole changed span (including unchanged gaps from target).
+        let mut sparse = vec![0u8; 0x400];
+        for i in 0..300 {
+            sparse[0x80 + i * 2] = 0x55;
+        }
+        let mut sbase = vec![0u8; 0x400];
+        sbase[0x70] = 0x99;
+        let sf = build_rom_override_fragments(&sbase, &sparse).unwrap();
+        assert!(sf.len() <= 256);
+        assert!(sf.len() >= 2);
+        assert_eq!(apply_rom_override_fragments(&sbase, &sf).unwrap(), sparse);
+        // >256 scattered runs spanning wider than 256*246 cannot be
+        // represented even after coalescing.
+        let wide_stock = vec![0u8; 0x10000];
+        let mut wide_target = wide_stock.clone();
+        for i in 0..257usize {
+            wide_target[i * 255] = 1;
+        }
+        assert!(build_rom_override_fragments(&wide_stock, &wide_target).is_err());
+    }
+
+    #[test]
+    fn romoverride_merge_and_backup_roundtrip() {
+        let kept = RomOverrideFrag::decode(
+            &RomOverrideFrag::new_wildcard(0x100, &[1, 2, 3, 4]).unwrap().raw,
+        )
+        .unwrap();
+        let replaced = RomOverrideFrag::decode(
+            &RomOverrideFrag::new_wildcard(0x200, &[5, 6]).unwrap().raw,
+        )
+        .unwrap();
+        let newf = RomOverrideFrag::new_wildcard(0x200, &[7, 8, 9]).unwrap();
+        let addf = RomOverrideFrag::new_wildcard(0x300, &[0xAA]).unwrap();
+        let merged = merge_rom_override_chain_raw(
+            &[kept.clone(), replaced.clone()],
+            &[newf.clone(), addf.clone()],
+        )
+        .unwrap();
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0], kept.raw);
+        assert_eq!(merged[1], newf.raw);
+        assert_eq!(merged[2], addf.raw);
+        // Overlapping but different offsets are refused.
+        let overlap = RomOverrideFrag::new_wildcard(0x102, &[9]).unwrap();
+        assert!(merge_rom_override_chain_raw(&[kept.clone()], &[overlap]).is_err());
+
+        let chain = vec![kept, newf];
+        let data = encode_rom_override_backup(&chain);
+        let back = decode_rom_override_backup(&data).unwrap();
+        assert_eq!(back, chain);
+        assert_eq!(back[1].raw, chain[1].raw);
+        let mut bad = data.clone();
+        bad.push(0);
+        assert!(decode_rom_override_backup(&bad).is_err());
+        assert!(decode_rom_override_backup(b"NOPE").is_err());
+        let empty = encode_rom_override_backup(&[]);
+        assert_eq!(decode_rom_override_backup(&empty).unwrap().len(), 0);
     }
 }

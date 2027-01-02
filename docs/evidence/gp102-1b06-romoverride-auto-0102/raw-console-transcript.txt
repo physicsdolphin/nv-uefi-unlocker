@@ -1,0 +1,122 @@
+PS C:\Users\Administrator\Desktop> .\ssdiag.exe --pascal-reset-default --select 09
+PASCAL-RESET-DEFAULT: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018: clearing persistent vbios/romOverride overrides ...
+PASCAL-RESET-DEFAULT: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018: no vbios value present (SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0036) - nothing to clear
+PASCAL-RESET-DEFAULT: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018: removed 4 romOverride fragment value(s)
+PASCAL-RESET-DEFAULT: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018 GP102 (10de:1b06) bar0=0xbe000000 PMC_BOOT_0=0x132000a1
+  config: id=0x1b0610de cmd=0x0147 bar0=0xbe000000 (4 KiB snapshot)
+Microsoft PnP 工具
+
+正在禁用设备:          PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018
+已成功禁用设备。
+
+  pnp: disabled (status=0x01802400 problem=22)
+  slot: upstream 07:10.0 slot_cap=0x800c80 slot_ctl/status=0x1480000 (no hot-plug)
+  sbr[reset-default]: bridge 07:10.0 secondary bus reset pulsed (2 ms), 500 ms settle
+  post-sbr[reset-default]: endpoint cmd=0x0000 (was 0x0147)
+  cleanup: device still disabled (status=0x01802400 problem=22); running pnputil /enable-device ...
+  cleanup: pnputil /enable-device succeeded (status=0x0180200a problem=0)
+  pnp: enabled (status=0x0180200a problem=0)
+  reset-default readback: EN_SW_OVERRIDE=0x0 OPT_TPC_DISABLE=0x2000001 GPC_FS=[262148, 262149, 262149, 262149, 262149, 262148] -> stock 28 TPC / 28 SM
+  PASCAL-RESET-DEFAULT DONE: persistent overrides cleared, SBR restored stock volatile state; verify SM count with GPU-Z / CUDA
+driver service removed (remove-when-done)
+PS C:\Users\Administrator\Desktop> .\ssdiag.exe --pascal-unlock --pascal-delivery romoverride --pascal-phase arm --select 09
+PASCAL-UNLOCK: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018 GP102 (10de:1b06) bar0=0xbe000000 PMC_BOOT_0=0x132000a1 delivery=romoverride
+  stock: EN_SW_OVERRIDE=0x0 OPT_TPC_DISABLE=0x2000001 OPT_TPC_DEFECTIVE=0x0          STATUS_OPT_TPC=[1, 0, 0, 0, 0, 1] GPC_FS=[Some(262148), Some(262149), Some(262149), Some(262149), Some(262149), Some(262148)] OPT_NVENC_DISABLE=0x0 OPT_NVENC_DEFECTIVE=0x0 STATUS_OPT_NVENC=0x0
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof - full-load per-SM validation is the holder's responsibility
+  plan: release 2 TPC (mask 0x2000001, OPT_TPC_DISABLE after 0x0) -> STATUS_OPT_TPC_GPC=[0, 0, 0, 0, 0, 0] GPC_FS=[Some(262149), Some(262149), Some(262149), Some(262149), Some(262149), Some(262149)]; expect 30 TPC / 30 SM active (1 SM/TPC, 128 cores/SM -> 3840 cores)
+  plan: NVENC release mask 0x0 -> OPT_NVENC_DISABLE after 0x0 STATUS_OPT_NVENC after 0x0
+PASCAL-UNLOCK: REFUSED: more than one TPC released (possible defective-bin card) - pass --pascal-force-multi-tpc to allow
+driver service removed (remove-when-done)
+PS C:\Users\Administrator\Desktop> .\ssdiag.exe --pascal-unlock --pascal-force-multi-tpc --pascal-delivery romoverride --pascal-phase arm --select 09
+PASCAL-UNLOCK: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018 GP102 (10de:1b06) bar0=0xbe000000 PMC_BOOT_0=0x132000a1 delivery=romoverride
+  PASCAL-UNLOCK: REFUSED: GPC0_FS unreadable - running one automatic disable-enable cycle                      before starting ...
+Microsoft PnP 工具
+
+正在禁用设备:          PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018
+已成功禁用设备。
+
+  preflight: disabled (status=0x01802400 problem=22)
+  cleanup: device still disabled (status=0x01802400 problem=22); running pnputil /enable-device ...
+  preflight: cleanup: pnputil /enable-device succeeded (status=0x0180200a problem=0)
+  preflight: disable-enable cycle done; retrying stock snapshot (bar0=0xbe000000 PMC_BOOT_0=0x132000a1)
+  stock: EN_SW_OVERRIDE=0x0 OPT_TPC_DISABLE=0x2000001 OPT_TPC_DEFECTIVE=0x0          STATUS_OPT_TPC=[1, 0, 0, 0, 0, 1] GPC_FS=[Some(262148), Some(262149), Some(262149), Some(262149), Some(262149), Some(262148)] OPT_NVENC_DISABLE=0x0 OPT_NVENC_DEFECTIVE=0x0 STATUS_OPT_NVENC=0x0
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof - full-load per-SM validation is the holder's responsibility
+  plan: release 2 TPC (mask 0x2000001, OPT_TPC_DISABLE after 0x0) -> STATUS_OPT_TPC_GPC=[0, 0, 0, 0, 0, 0] GPC_FS=[Some(262149), Some(262149), Some(262149), Some(262149), Some(262149), Some(262149)]; expect 30 TPC / 30 SM active (1 SM/TPC, 128 cores/SM -> 3840 cores)
+  plan: NVENC release mask 0x0 -> OPT_NVENC_DISABLE after 0x0 STATUS_OPT_NVENC after 0x0
+  rom: PROM live read 262144 B (not saved to disk) sha256=faee198014498928a5fde6b276628277fb8f074d31a8bea38048d6d29cee6c47
+  ramcfg: BIT 'M' RAM group count = 8 (override with --pascal-ram-group-count)
+  payload mode: full (123 B)
+  patch[single]: entry=0x8433 entry-call=0x8433 (displaced call target 0x860c, payload runs before stock main) payload=123 B / 2 chunk(s); checksums repaired=1; stock 793 steps -> patched 812 steps
+  patch[single] chunks: 0xc5e7..0xc64b 0x85ed..0x860c
+  histogram[single]: ZM_REG=218 NV_REG=201 RAM_RESTRICT_ZM_REG_GROUP=111 ZM_REG_SEQUENCE=55 RESUME=46 CONDITION=41 SUB_DIRECT=29 DONE=27
+  pmu[single]: app 0x04 boot=256 B code=15200 B data=1248 B init_pmu=0x0 args_pmu=0x4c; tables=1447 B @0x497c; scripts=18506 B @0x840b; preos=0x01 (17000 B); upload writes devinit=9279 preos=4319 total=13598 (writes only; falcon reset/read/poll not counted)
+  oracle: trailer @0xcc25 (48 B, stock b8343a585a4aab0e..); replay uses SBR#1 probe (mailbox 0x7000) -> PMU DMEM BRSS+0x24/+0x44 H0/H1 capture -> SBR#2 final upload
+  romOverride: driver class key SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0036
+  romOverride: wrote probe (arm) fragment chain (4 value(s), 4 new fragment(s), 132 B image diff) and read-back verified
+  NOTE EXPERIMENTAL: non-GSP Pascal consumes romOverride fragments only at driver load. Next run: ssdiag --pascal-unlock --pascal-delivery romoverride --pascal-phase auto-apply (it disables the GPU + SBR, runs our PMU probe upload expecting mailbox 0x7000 to capture H0/H1 from PMU DMEM - Windows driver code 43 cleanup resets the PMU to cold scrub fill - writes the final fragment chain, reloads the driver with SBR and verifies by read-back)
+  NOTE: the override is persistent until removed - finish with --pascal-unlock-clear
+driver service removed (remove-when-done)
+PS C:\Users\Administrator\Desktop> .\ssdiag.exe --pascal-unlock --pascal-delivery romoverride --pascal-phase auto-apply --select 09
+PASCAL-UNLOCK: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018 GP102 (10de:1b06) bar0=0xbe000000 PMC_BOOT_0=0x132000a1 delivery=romoverride
+  PASCAL-UNLOCK: REFUSED: GPC0_FS unreadable - running one automatic disable-enable cycle                      before starting ...
+Microsoft PnP 工具
+
+正在禁用设备:          PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018
+已成功禁用设备。
+
+  preflight: disabled (status=0x01802400 problem=22)
+  cleanup: device still disabled (status=0x01802400 problem=22); running pnputil /enable-device ...
+  preflight: cleanup: pnputil /enable-device succeeded (status=0x0180200a problem=0)
+  preflight: disable-enable cycle done; retrying stock snapshot (bar0=0xbe000000 PMC_BOOT_0=0x132000a1)
+  stock: EN_SW_OVERRIDE=0x0 OPT_TPC_DISABLE=0x2000001 OPT_TPC_DEFECTIVE=0x0          STATUS_OPT_TPC=[1, 0, 0, 0, 0, 1] GPC_FS=[Some(262148), Some(262149), Some(262149), Some(262149), Some(262149), Some(262148)] OPT_NVENC_DISABLE=0x0 OPT_NVENC_DEFECTIVE=0x0 STATUS_OPT_NVENC=0x0
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof - full-load per-SM validation is the holder's responsibility
+  plan: release 2 TPC (mask 0x2000001, OPT_TPC_DISABLE after 0x0) -> STATUS_OPT_TPC_GPC=[0, 0, 0, 0, 0, 0] GPC_FS=[Some(262149), Some(262149), Some(262149), Some(262149), Some(262149), Some(262149)]; expect 30 TPC / 30 SM active (1 SM/TPC, 128 cores/SM -> 3840 cores)
+  plan: NVENC release mask 0x0 -> OPT_NVENC_DISABLE after 0x0 STATUS_OPT_NVENC after 0x0
+PASCAL-UNLOCK: REFUSED: more than one TPC released (possible defective-bin card) - pass --pascal-force-multi-tpc to allow
+driver service removed (remove-when-done)
+PS C:\Users\Administrator\Desktop> .\ssdiag.exe --pascal-unlock --pascal-delivery romoverride --pascal-phase auto-apply --select 09 .\ssdiag.exe --pascal-unlock --pascal-delivery romoverride --pascal-phase auto-apply --select 0^C
+PS C:\Users\Administrator\Desktop> .\ssdiag.exe --pascal-unlock --pascal-delivery romoverride --pascal-phase auto-apply --select 09 --pascal-force-multi-tpc
+PASCAL-UNLOCK: PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018 GP102 (10de:1b06) bar0=0xbe000000 PMC_BOOT_0=0x132000a1 delivery=romoverride
+  stock: EN_SW_OVERRIDE=0x0 OPT_TPC_DISABLE=0x2000001 OPT_TPC_DEFECTIVE=0x0          STATUS_OPT_TPC=[1, 0, 0, 0, 0, 1] GPC_FS=[Some(262148), Some(262149), Some(262149), Some(262149), Some(262149), Some(262148)] OPT_NVENC_DISABLE=0x0 OPT_NVENC_DEFECTIVE=0x0 STATUS_OPT_NVENC=0x0
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof - full-load per-SM validation is the holder's responsibility
+  plan: release 2 TPC (mask 0x2000001, OPT_TPC_DISABLE after 0x0) -> STATUS_OPT_TPC_GPC=[0, 0, 0, 0, 0, 0] GPC_FS=[Some(262149), Some(262149), Some(262149), Some(262149), Some(262149), Some(262149)]; expect 30 TPC / 30 SM active (1 SM/TPC, 128 cores/SM -> 3840 cores)
+  plan: NVENC release mask 0x0 -> OPT_NVENC_DISABLE after 0x0 STATUS_OPT_NVENC after 0x0
+  rom: PROM live read 262144 B (not saved to disk) sha256=faee198014498928a5fde6b276628277fb8f074d31a8bea38048d6d29cee6c47
+  ramcfg: BIT 'M' RAM group count = 8 (override with --pascal-ram-group-count)
+  payload mode: full (123 B)
+  patch[single]: entry=0x8433 entry-call=0x8433 (displaced call target 0x860c, payload runs before stock main) payload=123 B / 2 chunk(s); checksums repaired=1; stock 793 steps -> patched 812 steps
+  patch[single] chunks: 0xc5e7..0xc64b 0x85ed..0x860c
+  histogram[single]: ZM_REG=218 NV_REG=201 RAM_RESTRICT_ZM_REG_GROUP=111 ZM_REG_SEQUENCE=55 RESUME=46 CONDITION=41 SUB_DIRECT=29 DONE=27
+  pmu[single]: app 0x04 boot=256 B code=15200 B data=1248 B init_pmu=0x0 args_pmu=0x4c; tables=1447 B @0x497c; scripts=18506 B @0x840b; preos=0x01 (17000 B); upload writes devinit=9279 preos=4319 total=13598 (writes only; falcon reset/read/poll not counted)
+  oracle: trailer @0xcc25 (48 B, stock b8343a585a4aab0e..); replay uses SBR#1 probe (mailbox 0x7000) -> PMU DMEM BRSS+0x24/+0x44 H0/H1 capture -> SBR#2 final upload
+  romOverride: driver class key SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0036
+  auto-apply: disabling GPU + SBR and running our PMU probe for the oracle (Windows driver code 43 cleanup resets the PMU to cold scrub fill, so the oracle cannot be read after a driver refusal) ...
+Microsoft PnP 工具
+
+正在禁用设备:          PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018
+已成功禁用设备。
+
+  pnp: disabled (status=0x01802400 problem=22)
+  slot: upstream 07:10.0 slot_cap=0x800c80 slot_ctl/status=0x1480000 (no hot-plug)
+  sbr[probe]: bridge 07:10.0 secondary bus reset pulsed (2 ms), 500 ms settle
+  post-sbr[probe]: endpoint cmd=0x0000 (was 0x0147)
+  sbr[override-probe]: bridge 07:10.0 secondary bus reset pulsed (2 ms), 500 ms settle
+  post-sbr[override-probe]: endpoint cmd=0x0000 (was 0x0147)
+  override-probe: PMU probe upload refused as expected (mailbox=0x00007000 CPUCTL=0x00000010) - capturing H0/H1 from PMU DMEM
+  override-probe: BRSS @PMU DMEM 0x48c (shift=0 aincr=0x0); H0 @ +0x24, H1 @ +0x44
+  trailer: 0xcc25 (48 B, 3 slots; stock b8343a585a4aab0e..)
+  calib: BRSS marker @PMU DMEM 0x48c (shift=0 aincr=0x0); H0 @ +0x24, H1 @ +0x44
+  capture: h0=d5b973499cc5e03e57d47a7103c01b9e h1=3ca6f108a499339d9cae068d1f1b16a1
+  romOverride: wrote final fragment chain (5 value(s), 5 new fragment(s), checksums repaired=1) and read-back verified
+  auto-apply: reloading driver via PnP disable + SBR + enable to load the final image ...
+  pnp: GPU already problem code 22 (disabled) - skipping disable for SBR
+  slot: upstream 07:10.0 slot_cap=0x800c80 slot_ctl/status=0x1480000 (no hot-plug)
+  sbr[auto-apply]: bridge 07:10.0 secondary bus reset pulsed (2 ms), 500 ms settle
+  post-sbr[auto-apply]: endpoint cmd=0x0000 (was 0x0147)
+Microsoft PnP 工具
+
+正在启用设备:          PCI\VEN_10DE&DEV_1B06&SUBSYS_376B1458&REV_A1\6&f0ce26e&0&00800018
+已成功启用设备。
+
+  romoverride auto-apply DONE: final image loaded and read-back verified; finish with --pascal-unlock-clear --select <unique>
+driver service removed (remove-when-done)

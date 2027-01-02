@@ -31,11 +31,39 @@ falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
 falcgen synth --family tu102 --gate cmp40hx --out v67-cmp40hx-gen3.bin
 # 原始写链（过帧预算校验，超限硬拒并打印各 die 上限表）
 falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
+
+# Pascal/Maxwell BIP3 devinit payload：任意 offset、任意写数（无固定槽位上限）
+falcgen bip3-gen --writes 0x21354=0,0x21414=0 --zero-sense --en-sw \
+  --shadows 1,1,4,1,1,1,1,1 --rom gp104.rom --out pascal.bin
 ```
 
 `--out` 会同时落 manifest 侧车 `<out>.manifest.txt`：写链、marker、预期读回、
 前置条件（FEAT PLM 写使能 nibble [7:4]=8 检查、Turing relock 尾提示）、UNPROVEN
 标记。产物放 U 盘属用户门控决策，实机执行是另一回事。
+
+`bip3-gen` 输出 BIT 'I' devinit 指令流（无尾部 DONE，由补丁器接 CALL/DONE seam）：
+任意 `地址=值` 端写，相邻递增地址自动压成 `0x58` 序列（每条 ≤255 值，可用
+`--seq-max` 降低；总长由 `--max-bytes` 约束，默认 65535）；`--no-compact` 强制
+每写一条 9 B `0x7A`。
+`--rom` 按 ssdiag 补丁器同规则测量 ROM 中可证空闲的 `0x71` 区并检查放置（每段
+扣 4 B seam、只在指令边界切分）；例：100+31 B 空闲段 = 123 B 可用。
+`bip3-gen --rom <vbios> --inspect` 只扫描并报告各段容量与可容纳写数（不生成
+payload）。Windows 上可直接用内置最小 NVAPI 封装取实时完整 ROM：`--rom nvapi`
+（别名 `auto`）加载 `nvapi64.dll` → `nvapi_QueryInterface` →
+`NvAPI_GPU_GetVbiosImage`（V2 16 字节请求结构 + 容量阶梯），不调用任何外部工具、
+不写临时文件，镜像只在内存中使用；`--gpu-bus <bus>` 按 PCI bus 精确选择
+物理 GPU（推荐），`--gpu <index>` 为 0 起索引回退；NVAPI 报多卡且未给选择器时
+会拒绝并列出每张卡的 index/bus/PCI ID，不猜卡。
+Linux 上可用 `tools/diag-unlock.py --dump-vbios stock.rom` 尽力提取完整 ROM（先
+pci-sysfs rom，失败回退 BAR0 NV_PROM；均失败时报告 `NvAPI_GPU_GetVbiosImage`
+在 Linux 驱动中 NOT_IMPLEMENTED），再传 `--rom stock.rom`；也可以手动落盘
+ROM 后传 `--rom <file>`。安全门：
+FUSECTRL 仅 `{0x04000000,0x04000003,0}`，FUSEADDR/FUSEWDATA/FUSETIME_* 永不生成；
+NV_FUSE 非 allowlist 地址允许研究用途但会被 ssdiag 补丁器 fuse gate 要求与 stock
+baseline 一致。**产物边界**：`bip3-gen` 的 payload/manifest 只含第一性原理生成的
+BIP3 操作码与调用者给定的数值——不含任何 NVIDIA VBIOS/固件字节；`--rom` 只做
+只读容量测量，不复制 ROM 内容。把 payload 补进完整 ROM 得到的镜像仍含原厂
+VBIOS 字节，属于不入库产物。
 
 ## 子命令
 
@@ -49,7 +77,8 @@ falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
 | `sim` | 按架构自动选族的全执行流程回放（静态 IMEM/DMEM + 逐步 trace；`--full-flow`/`--param`/`--stall`/`--stall-reads-after`/`--start-pc`/`--start-sp`/`--r0/--r1/--r3/--r9`） |
 | `synth` | payload 合成：原始写链或门控预设 + 帧预算校验 + 金标对拍 + manifest |
 | `bip3-dis` | Pascal/Maxwell VBIOS devinit（BIT 'I' BIP3 字节码）反汇编（默认从 BIT 'I' 主脚本入口沿控制流；`--entry`/`--ram-groups`/`--count`；Volta 期操作码全量收录，逐操作码标注 provenance） |
-| `bip3-walk` | BIP3 控制流 walk + 操作码直方图 + NV_FUSE 块写集 + PR #653 熔丝门裁决（FUSECTRL 白名单/allowlist，含 PR #674 `OPT_NVENC_DISABLE`；只读） |
+| `bip3-walk` | BIP3 控制流 walk + 操作码直方图 + NV_FUSE 块写集 + PR #653 熔丝门裁决（FUSECTRL 白名单/allowlist，含 PR #674 `OPT_NVENC_DISABLE` 与 GP104/GP100 GPC/TPC/PES + `_CP` 镜像解锁寄存器；只读） |
+| `bip3-gen` | 通用 BIP3 devinit payload 生成器：任意 offset/任意写数（`--writes` 可重复或 `--writes-file`）；可选 `--zero-sense`/`--en-sw`/`--shadows`/`--skip-shadow`；连续地址自动 `0x58` 压缩（`--no-compact` 关闭）；`--rom` 测空闲 `0x71` 容量并校验放置；`--out`/`--golden`/manifest；FUSECTRL 白名单与 OTP 门禁 |
 
 ## 里程碑（全部落地）
 
