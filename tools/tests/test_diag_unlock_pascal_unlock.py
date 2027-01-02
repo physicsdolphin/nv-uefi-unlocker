@@ -2221,6 +2221,75 @@ class TestVbiosDumpBestEffort(unittest.TestCase):
         finally:
             du._vbios_dump_live_best_effort = orig
 
+    def test_pascal_prom_rom_allows_isolated_badf_word_and_rejects_real_poison(self):
+        import struct
+
+        class _FnBar:
+            def __init__(self, fn):
+                self._fn = fn
+
+            def rd(self, off):
+                return self._fn(off)
+
+        def make_rom(rel=None, val=0, run=1):
+            img = bytearray(synth_vbios())
+            if len(img) < 0x40000:
+                img.extend(b"\x00" * (0x40000 - len(img)))
+            if rel is not None:
+                for i in range(run):
+                    struct.pack_into("<I", img, rel + i * 4, val)
+            return bytes(img)
+
+        def read_word(img, off):
+            return struct.unpack_from("<I", img, off - du.PROM_BASE)[0]
+
+        # Case 1 (#703): isolated 0xbadf30b8 at 0x0031bd30 (+0x1bd30) succeeds.
+        img1 = make_rom(0x1BD30, 0xBADF30B8, 1)
+        got = du._pascal_prom_rom(_FnBar(
+            lambda off: 0x134000A1 if off == 0 else read_word(img1, off)))
+        self.assertEqual(got, img1)
+
+        # Case 2: poison at PROM_BASE fails.
+        img2 = make_rom(0, 0xBADF5040, 1)
+        with self.assertRaisesRegex(du.PascalUnlockError, "header read poison"):
+            du._pascal_prom_rom(_FnBar(
+                lambda off: 0x134000A1 if off == 0 else read_word(img2, off)))
+
+        # Case 3: transient re-read mismatch fails.
+        state = {"seen": False}
+
+        def _transient(off):
+            if off == 0:
+                return 0x134000A1
+            if off == 0x0031BD30:
+                if not state["seen"]:
+                    state["seen"] = True
+                    return 0xBADF1300
+                return 0x12345678
+            return read_word(img1, off)
+
+        with self.assertRaisesRegex(du.PascalUnlockError, "unstable/transient"):
+            du._pascal_prom_rom(_FnBar(_transient))
+
+        # Case 4: sustained 4-word identical poison run fails.
+        img4 = make_rom(0x1BD30, 0xBADF30B8, 4)
+        with self.assertRaisesRegex(du.PascalUnlockError, "poison run"):
+            du._pascal_prom_rom(_FnBar(
+                lambda off: 0x134000A1 if off == 0 else read_word(img4, off)))
+
+        # Case 5: PMC_BOOT_0 flips dead on badf hit -> fails.
+        state5 = {"hit": False}
+
+        def _boot0_drop(off):
+            if off == 0:
+                return 0xFFFFFFFF if state5["hit"] else 0x134000A1
+            if off == 0x0031BD30:
+                state5["hit"] = True
+            return read_word(img1, off)
+
+        with self.assertRaisesRegex(du.PascalUnlockError, "PMC_BOOT_0 changed"):
+            du._pascal_prom_rom(_FnBar(_boot0_drop))
+
 
 if __name__ == "__main__":
     unittest.main()

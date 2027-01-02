@@ -12086,20 +12086,59 @@ def _pascal_state_read():
         return None
 
 
+PROM_POISON_RUN_LIMIT = 4
+
+
 def _pascal_prom_rom(bar):
     """PROM 现读 256 KiB 镜像（55 AA + PCIR 校验；不落盘）。
 
-    只把 badf* 解码毒值视为不可读：真实 VBIOS 内部的擦除/未用字本来就是
-    0xffffffff（GP102 86.02.39.00.01 有 5685 个，首个在 0x4ab4）。窗口
-    全 FF（BAR0 死）由 55 AA/PCIR 头校验兜底。
+    真实 VBIOS 内部的擦除/未用字本来就是 0xffffffff（GP102 86.02.39.00.01
+    有 5685 个，首个在 0x4ab4）；高熵 UEFI GOP / 签名微码段也可能出现孤立的
+    0xBADFxxxx 数据字（#703：GP104 86.04.26.00.A3 的 0x0031bd30=0xbadf30b8）。
+    拒绝 PROM_BASE 毒值、重读不稳定/瞬态毒值、PMC_BOOT_0 活跃性变化，以及
+    连续 >= 4 个相同 0xBADFxxxx 字的毒值段；全 FF（BAR0 死）由 55 AA/PCIR
+    头校验兜底。
     """
+    boot0_before = bar.rd(0x0000_0000)
+    if (boot0_before in (0, 0xFFFF_FFFF)
+            or (boot0_before & 0xFFFF_0000) == 0xBADF_0000):
+        raise PascalUnlockError(
+            f"PMC_BOOT_0 unreadable before PROM read ({boot0_before:#010x})")
     rom = bytearray()
+    badf_run_val = None
+    badf_run_len = 0
     for off in range(PROM_BASE, PROM_BASE + 0x40000, 4):
         v = bar.rd(off)
         if (v & 0xFFFF0000) == 0xBADF0000:
-            raise PascalUnlockError(
-                f"PROM read poison at {off:#010x} ({v:#010x}) - VBIOS 镜像不可读")
+            if off == PROM_BASE:
+                raise PascalUnlockError(
+                    f"PROM header read poison at {off:#010x} ({v:#010x})")
+            v2 = bar.rd(off)
+            if v2 != v:
+                raise PascalUnlockError(
+                    f"PROM read unstable/transient at {off:#010x} "
+                    f"({v:#010x} -> {v2:#010x})")
+            boot0_now = bar.rd(0x0000_0000)
+            if boot0_now != boot0_before:
+                raise PascalUnlockError(
+                    f"PROM read poison at {off:#010x} ({v:#010x}); "
+                    f"PMC_BOOT_0 changed {boot0_before:#010x} -> {boot0_now:#010x}")
+            if badf_run_val == v:
+                badf_run_len += 1
+            else:
+                badf_run_val = v
+                badf_run_len = 1
+            if badf_run_len >= PROM_POISON_RUN_LIMIT:
+                raise PascalUnlockError(
+                    f"PROM read poison run ({badf_run_len}x {v:#010x}) at {off:#010x}")
+        else:
+            badf_run_val = None
+            badf_run_len = 0
         rom.extend(v.to_bytes(4, "little"))
+    boot0_after = bar.rd(0x0000_0000)
+    if boot0_after != boot0_before:
+        raise PascalUnlockError(
+            f"PMC_BOOT_0 changed during PROM read ({boot0_before:#010x} -> {boot0_after:#010x})")
     rom = bytes(rom)
     if rom[0:2] != b"\x55\xaa" or prom_pcir_info(rom, 0) is None:
         raise PascalUnlockError(
