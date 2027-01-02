@@ -670,7 +670,7 @@ USB4 隧道**直挂** eGPU（ASM2464PD，非独立 JHL 桥；[D#297](https://git
 
 ## Secure Boot 开着能用吗？
 
-**本节范围**：在不关闭 Secure Boot 的前提下启动 U 盘工具。它不处理「要求 Secure Boot 关闭才能玩」的反作弊客户端——那类平台（例如校验链式度量的 ACE 系）请按厂商要求处理，本节不给步骤。
+**本节范围**：在不关闭 Secure Boot 的前提下启动 U 盘工具。它不处理「要求 Secure Boot 关闭才能玩」的反作弊客户端——那类平台（例如校验链式度量的 FACEIT / ACE 系）请按厂商要求处理，本节不给步骤。
 
 先澄清定位：这不是绕过 Secure Boot。引导链照旧被完整校验，只是信任根从「微软签发的证书」扩到「你追加的那张证书」。工具唯一能工作的时窗（驱动加载之前的固件阶段）本来就在 Secure Boot 管辖之下，本项目也不持有微软或 UEFI CA 的签名身份。
 
@@ -679,7 +679,7 @@ USB4 隧道**直挂** eGPU（ASM2464PD，非独立 JHL 桥；[D#297](https://git
 - **自签只解决引导链，不解决 `ssdiag` 的驱动签名**。`pmxdrv.sys` 是 Intel/COMODO 2018 交叉签名、没有微软根；按旧版 DSE 交叉签名豁免读法它会被拒，所以 `tools/ssdiag/README.md` 曾写 load is **expected** to be refused。但**在役记录已推翻“SB 开启必被拒”的绝对说法**：bailu974（2026-11-09）与 D#307（2026-11-28，SB=1/HVCI on/blocklist on）都在 Secure Boot 开启下加载成功并读到真实 `0x823xxx`。因此 SB 常开时不要把 `ssdiag` 预先判死：把预置警告当提示，按末尾 `driver service removed` + 非 badf 读数判读。`tools/diag-unlock.py` 是零驱动路径；Secure Boot 开启且 `CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y` 时，其 BAR0 `mmap` 会因 `LOCKDOWN_PCI_ACCESS` 返回 `EPERM`（[#435](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/435)）。`ssdiag --reapply` 只在驱动确实加载成功时才可用；加载失败时仍需临时关一次 SB（或改走驱动加载前时窗）。
 
   **在役证据（2026-11-09，[bailu974 的记录](https://github.com/bailu974/nv-uefi-unlocker-on-SecureBoot)）**：一台 Insyde 笔记本（COLORFIRE MEOW R15 24）在 Secure Boot 开启下，`ssdiag` 打印了这条预置警告，**但驱动实际加载成功**——末尾有 `driver service removed`，且 `0x823xxx` 的 MMIO 读数完整（读不出这些值就说明驱动没在）。机理未知（该机的 DSE/漏洞驱动 blocklist 状态未采集），**以实际加载结果为准**：看末尾的 `driver service removed` 与寄存器读数是否完整再下结论，回报时请附上你的结果是"加载成功"还是"被拒"——这能把上表往任一方向推。 **第二个数据点（2026-11-28，[D#307](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/307)，ASUS ROG Strix G733PZ，RTX 4080 Laptop）**：该机主配置为 SB off；排查轮在 `UEFISecureBootEnabled=1`、HVCI on、vulnerable-driver blocklist on 下，`ssdiag` 驱动同样加载成功并读到真实 `0x823xxx`（非 `0xbadf`）。DSE/SetupMode/db/dbx 状态未采集，机理仍未知；不要用 SB 状态预判必然被拒，请按末尾 `driver service removed` 与寄存器读数判读。
-- **反作弊此前不保证，现有首个 Vanguard 实测通过**。自签不改 Secure Boot 的状态位；据维护者陈述 Vanguard（LoL）看的就是这个状态位。**2026-11-14 首个实测**：MOK+shim 路线下 Riot Vanguard 内核驱动干净加载、零 VAN9001/VAN9003（[D#243](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/243)，N=1 单机单游戏）——ACE 系仍未测，别把单点外推成保证。ACE 系校验 TPM/PCR[7] 链式记录，自签链的度量与原厂引导不同，不保证通过（机制与「刷进固件」的对比见下文[两条路的度量代价](#secureboot-vs-ffs)）。
+- **反作弊：Vanguard 单点通过；FACEIT 已有首个拒绝实证；腾讯 ACE 系仍未测**。自签不改 Secure Boot 的状态位；据维护者陈述 Vanguard（LoL）看的就是这个状态位。**2026-11-14 首个实测**：MOK+shim 路线下 Riot Vanguard 内核驱动干净加载、零 VAN9001/VAN9003（[D#243](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/243)，N=1 单机单游戏）——别把单点外推成保证。**FACEIT 则校验 TPM 2.0 度量证明并明确拒绝自签名 boot loader**：2027-01-02 [#701](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/701) 是 Route B 的首个实机负例（解锁成功但 FACEIT 报 boot device 校验失败；同机原厂 WBM 直启通过但解锁丢失）。FACEIT 官方《[TPM attestation failed](https://support.faceit.com/hc/en-us/articles/20669555338268-TPM-attestation-failed)》Case 4 明确 "Self-signed boot loaders are not allowed and will cause TPM attestation to fail... custom or self-signed versions will trigger this error"，官方解法就是从启动菜单直进 Windows Boot Manager、绕过自定义 loader。对 FACEIT 官方安装包的静态分析亦确认其服务经 TBS 读取 PCR、做 TPM 2.0 quote 并收集 TCG 事件日志（详见下文[两条路的度量代价](#secureboot-vs-ffs)）。**路线 A 与 B 的 loader 都是自定义/自签名 boot loader，对 FACEIT 均无法绕过**（B 已有实机负例；A 未单测，但仍是 self-signed loader 且额外改 `db`/PCR[7]）。
 - **换版本必须重签**：签名后改一个字节即失效；`*.bin` 资产不参与 PE 校验，不需要签。
 
 **shim >= 16 的引导链（包括 Debian shim 16.1 + MOK）**：shim 16.x 会接管 `gBS->LoadImage` / `StartImage` 并在入口返回后释放映像页；loader 在该环境下跳过重新 `LoadImage` GOP 驱动，改为按 `SHIM_IMAGE_LOADER` 协议指针检测后重新绑定固件 POST 时已加载的原厂 option-ROM GOP Driver Binding（按 `LoadedImageDevicePath` 的 PCI 路径 + 24 字节 `RelativeOffsetRange` 节点与 `END_ENTIRE` 精确匹配；要求唯一匹配，否则安全拒绝并交回 `bootmgfw` 自建控制台）。检测是指针精确相等：若 shim 之后还有组件再次包装 `LoadImage` / `StartImage`，会漏检并回到新加载路径；resident 匹配也只识别 option-ROM 的 `RelativeOffsetRange` 设备路径形态。
@@ -893,7 +893,7 @@ bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --
 
 ### 和「把 loader 刷进固件」有什么区别？
 
-先回答更容易被误解的那半：**自签为什么仍然不保证过 ACE**。
+先回答更容易被误解的那半：**自签为什么仍然不保证过校验 TPM 度量的反作弊；FACEIT 已经实测拒绝自签 boot loader**。
 
 ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看这几类输入，而公开资料里没有完整判定清单：
 
@@ -901,7 +901,7 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 2. **引导链的 TPM 度量与事件日志**：被加载的引导程序进入 PCR[4]，而在把 Secure Boot 策略一并度量的 profile 里，PK/KEK/db/dbx 进入 PCR[7]。自签链下这两者都与出厂链不同——**连路线 A 那种「只往 db 追加一张证书」也不是「什么都没变」**。
 3. **内核态驱动策略**：驱动签名者、脆弱驱动 blocklist、VBS/HVCI 运行态。
 
-所以「SB 开着」既不是充分条件，也不是 ACE 的唯一输入；而且**两条路都没有人做过 ACE 实测**。下面的对比说明它们的代价落在不同的度量上，而不是「有一条能稳过」。
+所以「SB 开着」既不是充分条件，也不是反作弊的唯一输入；腾讯 ACE 系在两条路上都仍无实测。**FACEIT Anti-Cheat 是已确认的同类实例**：其用户态 `faceitservice.exe`（2026-12-29 官方安装包，v2.0.0.0）动态加载 `tbs.dll`，经 `Tbsi_Context_Create` / `Tbsip_Submit_Command` / `Tbsi_Get_TCG_Logs` / `Tbsi_Create_Windows_Key` 等读取 PCR、生成 TPM 2.0 quote 并收集 TCG event log（RTTI 含 `Attestation::getUnquotedPcrs` / `startAttestation` / `continueAttestation`）；`faceitclient.exe` 含 `TPM attestation failed.` / `Secure Boot attestation failed.` 等本地化错误文案。FACEIT 官方《[TPM attestation failed](https://support.faceit.com/hc/en-us/articles/20669555338268-TPM-attestation-failed)》Case 4 明确："Self-signed boot loaders are not allowed and will cause TPM attestation to fail. While standard boot loaders from major distributions (like Ubuntu or Fedora) are generally permitted, custom or self-signed versions will trigger this error." 官方给出的处理方式是从启动菜单直进 Windows Boot Manager（即绕过我们的 loader）。**2027-01-02 [#701](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/701)** 是 Route B 的首个实机负例：GTX 1650 `1f82` 上 MOK 自签 `grubx64.efi`（NVUU loader）+ Ubuntu shim 解锁成功，但 FACEIT 报 boot device 校验失败；同机原厂 WBM 直启通过、解锁丢失。**路线 A 只是把同一张自签证书放进固件 `db`——loader 仍是自定义/自签名 boot loader（且 `db` 改动还会动 PCR[7] 侧），按同一政策预期同样被拒（未单测）；路线 C 与固件 FFS 路线亦同，FFS 还改 PCR[1]。** 下面的对比说明两条路的代价落在不同的度量上，而不是「有一条能稳过」。
 
 | | 自签（路线 A / B） | 固件内置 FFS |
 | --- | --- | --- |
@@ -914,7 +914,7 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 | 不刷写的验证捷径 | — | UEFI Shell 里 `load fs0:\NvUnlockDxe.efi`，可先验形态再决定是否刷写 |
 | 证据 | 路线 B 四台机（含三台台式机全流程，`.sbat` 参数与倒计时按键均已实做；#241 追补为哈希登记变体+活性 BitLocker，D#287 为 rc6 + 哈希登记第二例）；路线 A：D#337 社区现场点（v2.2.1，自签 cert 进 db，同 boot loader.log + ssdiag 双证） | 仅[可行性文档](research/dxe-driver-ffs-feasibility.md)，**未实机验证** |
 
-一句话：**两条路都改变了某个度量**——自签动的是引导链（PCR[4]/[7] 侧），FFS 动的是固件（PCR[1] 侧）。对「只查 SB 状态位」的客户端，两条都可能有效；对「要求出厂引导链或出厂固件度量」的客户端，两条都不保证。反作弊的判定规则是厂商侧策略，会随时调整，本文不做任何「能过/不能过」的承诺。
+一句话：**两条路都改变了某个度量**——自签动的是引导链（PCR[4]/[7] 侧），FFS 动的是固件（PCR[1] 侧）。对「只查 SB 状态位」的客户端，两条都可能有效；对「要求出厂引导链 / 出厂固件度量 / 发行版官方签名链」的客户端，两条都不保证，且 FACEIT 已实测拒绝自签 loader。反作弊的判定规则是厂商侧策略，会随时调整，本文不做任何「能过/不能过」的承诺；唯一给出的兼容结论是：**FACEIT 与当前自定义 loader 的 pre-driver 方案互斥**。
 
 ### 证据状态
 
@@ -928,7 +928,7 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 | 路线 A（db 自签） | **D#337（2026-12-13/14）首个 EFI+系统双证现场点**：ASUS ProArt RTX 4070 Ti SUPER + ASUS TUF B550M-PLUS（BIOS 3621），官方 v2.2.1；`CN=NVUU-SB` RSA 3072 自签，`Set-AuthenticodeSignature` 签 `H:\EFI\BOOT\BOOTX64.EFI`，`NVUU-SB.cer` 在 BIOS `DB Management > Append` 追加进 db；同 boot `loader.log`（663 行，EFI 全链绿）+ `ssdiag` 读回 `Secure Boot=ON` 且 `VERDICT [ada]: UNLOCKED`，两处 PLM/SS/READOUT/canary 逐值一致；GPU-Z 读回 ReBAR ON、BAR1 16384 MiB；进入方式=老 U 盘 FAT32。 | 固件 db 追加已有双证现场点（D#337）；本项目硬件未复现 |
 | Secure Boot 开启 + `ssdiag` | 旧 README 曾按 DSE 交叉签名读法写 expected to be refused；**三例在役数据：bailu974（2026-11-09）、[D#307](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/307)（2026-11-28，G733PZ，SB=1/HVCI on/blocklist on）、[D#337](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/337)（2026-12-13，ASUS ProArt `2705`，SB ON/HVCI OFF/blocklist OFF，pmxdrv）均加载成功并读到真实 `0x823xxx`；D#337 读到 `VERDICT [ada]: UNLOCKED`** | 三例 SB-ON 加载成功；机理未知，按实际加载结果判读 |
 | Secure Boot 开启 + `diag-unlock.py` | 4 台 Linux 主机，Secure Boot 开启且 `CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y`：BAR0 `mmap(resource0)` 因 `LOCKDOWN_PCI_ACCESS` 返回 `EPERM`；命令行 `lockdown=none iomem=relaxed` 无法覆盖 Secure Boot；`--force-diag` 无法绕过 lockdown，自签测试模块也被拒绝（[#435](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/435)） | 已验证会失败；读取仍需关闭 Secure Boot 的一次引导 |
-| 反作弊（Vanguard / ACE） | Vanguard 侧已有单个实测：MOK+shim 路线下 `vgk.sys`/`vgc` 干净加载、零 VAN 错误（[D#243](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/243)，2026-11-14）；ACE 系仍无实测 | 单点实测，N=1 |
+| 反作弊（Vanguard / FACEIT / ACE） | Vanguard 单个实测：MOK+shim 下 `vgk.sys`/`vgc` 干净加载、零 VAN 错误（[D#243](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/243)，2026-11-14，N=1）。**FACEIT 首个实机负例：[#701](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/701)（2027-01-02，GTX 1650 TU117 `1f82`，Route B：MOK 自签 `grubx64.efi`（NVUU loader）+ Ubuntu shim + SB ON；解锁成功但 FACEIT 报 boot device 校验失败，同机原厂 WBM 直启通过但解锁丢失）**；FACEIT 官方《TPM attestation failed》Case 4 明确拒绝自签名 boot loader、官方处理方式=启动菜单直进 WBM；对官方安装包（`faceitservice.exe` 2.0.0.0，2026-12-29）的静态分析确认 TBS 读 PCR + TPM 2.0 quote + TCG event log attestation。腾讯 ACE 系仍无实测 | Vanguard N=1 单点；FACEIT 首个负例（N=1）且为官方政策拒绝自签 loader；**路线 A/B 的自签 loader 均无法绕过（B 已实测；A 未单测但同为自签 loader 且改动 db/PCR[7]）**；证据归档 `docs/evidence/issue701-1f82-1650-faceit/` |
 | 固件内置 FFS 路线 | `docs/dxe-driver-ffs-feasibility.md`（设计、风险、PCR[1]/BitLocker 影响） | 未实机验证 |
 | 路线 C（按文件信任） | [bailu974 记录](https://github.com/bailu974/nv-uefi-unlocker-on-SecureBoot)：Insyde 文件信任 + Enforce，全链跑通 | 一台机；本项目未复现 |
 | `ssdiag` 在 SB 开启下加载成功 | 同上记录 + [D#307](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/307)：预置警告打印但驱动加载、MMIO 读数完整 | 两台机 SB-ON 加载成功；机理未知，按实际加载结果判读 |
