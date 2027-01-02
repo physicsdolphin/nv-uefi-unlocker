@@ -1,3 +1,9 @@
+//! Unreleased: Tencent ACE anti-cheat detection (ACE-BOOT/ACE-BASE/ACE-GUARD)
+//! in the PLATFORM/ADVISORY lines and StartService 31/1450 error hints; the
+//! backend-aware error text no longer suggests the ThrottleStop build when
+//! already running the ThrottleStop transport; explicit opt-in --pause-ace
+//! stops running ACE services only around StartService and restores/verifies
+//! them immediately (cleanup retries on failure).
 //! Unreleased: omit the claim that every per-TPC cut has a DEF/CP marker
 //! when any individual cut has unknown protection.
 //! 0.9.16 (2027-01-02): Pascal core TPC matrix (STATUS_OPT_TPC_GPC cells,
@@ -1235,6 +1241,148 @@ fn secure_pci_armed_with(
 
 const SECURE_PCI_REFUSAL: &str = "REFUSED: the Windows \"secure PCI\" tier is armed on this machine - the documented\ntrigger pair is present: an SDEV (Secure Devices) ACPI table plus VBS RUNNING\n(registry VirtualizationBasedSecurityStatus = 2, or the registry value is absent\nand the WMI Win32_DeviceGuard.VirtualizationBasedSecurityStatus fallback reports\n2). When the registry value is absent and SDEV is present, WMI 0/1 clears the\ngate, while WMI 2, an unexpected value, or a failed/timed-out query is refused\nfail-closed, since the value is absent on some VBS-running machines (issues\n#244/#418).\nIn this tier the secure kernel blocks unsupported PCI config-space access -\nparsing the MCFG table and mapping config space to virtual memory is named\nexplicitly in the docs - and the access does not come back as a denied map\n(win32 5): it is a whole-machine bugcheck 0x1EA\n(SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION).\nThis refusal has no override flag on purpose.\n  - `ssdiag --inventory` still works (PnP only: no driver, no config-space read);\n  - the SS/PLM readback belongs on the EFI side (the read-only sampler);\n  - to confirm the runtime VBS state independently, run:\n      Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard | Select-Object VirtualizationBasedSecurityStatus, SecurityServicesRunning\n    (2 = running, 0 = off, 1 = configured-not-running; the registry read-back\n    above is NOT the authority - it is absent on some running and off machines).\n    Only a definitive \"VBS not running\" clears this gate;\n  - the documented off-switch is FIRMWARE: the UEFI option that publishes the\n    SDEV table (Enhanced Windows Biometric Security / Enhanced Sign-in\n    Security; on the Lenovo page it sits under Security > Virtualization).\n    Disabling it removes the SDEV+VBS restrictions; a Windows reinstall does\n    NOT - the table lives in firmware, so if the tier \"disappeared\" after a\n    reinstall, VBS is most likely no longer running.\n";
 
+// ---------------------------------------------------------------- ACE anti-cheat detection
+
+/// Known Tencent AntiCheatExpert (ACE) services. ACE-BOOT is the kernel driver
+/// confirmed to block StartService with win32 31/1450; ACE-BASE and ACE-GUARD
+/// are companion services seen on some installations (issues #388/#510).
+const ACE_SERVICES: [&str; 3] = ["ACE-BOOT", "ACE-BASE", "ACE-GUARD"];
+const SC_MANAGER_CONNECT: u32 = 0x0001;
+const SERVICE_QUERY_STATUS: u32 = 0x0004;
+const SERVICE_START: u32 = 0x0010;
+const SERVICE_STOP: u32 = 0x0020;
+const SERVICE_START_PENDING: u32 = 2;
+const SERVICE_STOP_PENDING: u32 = 3;
+const SERVICE_RUNNING: u32 = 4;
+const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
+const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
+
+static ACE_PAUSE_OPT_IN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Bit i is set when ACE_SERVICES[i] was RUNNING at the moment --pause-ace
+/// armed the pause. Bits stay set until restore verifies the service is back
+/// RUNNING, so the panic/console cleanup hooks can retry if a start fails.
+static ACE_PAUSED_MASK: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AceServiceState {
+    NotInstalled,
+    Stopped,
+    Running,
+    StartPending,
+    StopPending,
+    Other(u32),
+    Unreadable(u32),
+}
+
+impl AceServiceState {
+    fn label(self) -> String {
+        match self {
+            AceServiceState::NotInstalled => "not installed".into(),
+            AceServiceState::Stopped => "STOPPED".into(),
+            AceServiceState::Running => "RUNNING".into(),
+            AceServiceState::StartPending => "START_PENDING".into(),
+            AceServiceState::StopPending => "STOP_PENDING".into(),
+            AceServiceState::Other(n) => format!("state {n}"),
+            AceServiceState::Unreadable(err) => format!("unreadable (win32 {err})"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AceServiceStatus {
+    name: &'static str,
+    state: AceServiceState,
+}
+
+fn ace_service_state_from_raw(state: u32) -> AceServiceState {
+    match state {
+        SERVICE_STOPPED => AceServiceState::Stopped,
+        SERVICE_START_PENDING => AceServiceState::StartPending,
+        SERVICE_STOP_PENDING => AceServiceState::StopPending,
+        SERVICE_RUNNING => AceServiceState::Running,
+        other => AceServiceState::Other(other),
+    }
+}
+
+fn query_ace_services() -> Vec<AceServiceStatus> {
+    let mgr = unsafe { win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+    if mgr.is_null() {
+        let err = last_err();
+        return ACE_SERVICES
+            .iter()
+            .map(|&name| AceServiceStatus {
+                name,
+                state: AceServiceState::Unreadable(err),
+            })
+            .collect();
+    }
+    let mut out = Vec::with_capacity(ACE_SERVICES.len());
+    for &name in &ACE_SERVICES {
+        let name_w = wide(name);
+        let svc = unsafe { win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_QUERY_STATUS) };
+        if svc.is_null() {
+            let err = last_err();
+            let state = if err == ERROR_SERVICE_DOES_NOT_EXIST {
+                AceServiceState::NotInstalled
+            } else {
+                AceServiceState::Unreadable(err)
+            };
+            out.push(AceServiceStatus { name, state });
+            continue;
+        }
+        let mut st = win::ServiceStatus::default();
+        let state = if unsafe { win::QueryServiceStatus(svc, &mut st) } == 0 {
+            AceServiceState::Unreadable(last_err())
+        } else {
+            ace_service_state_from_raw(st.current_state)
+        };
+        unsafe { win::CloseServiceHandle(svc); }
+        out.push(AceServiceStatus { name, state });
+    }
+    unsafe { win::CloseServiceHandle(mgr); }
+    out
+}
+
+fn ace_service_summary(services: &[AceServiceStatus]) -> Option<String> {
+    let parts: Vec<String> = services
+        .iter()
+        .filter(|s| s.state != AceServiceState::NotInstalled)
+        .map(|s| format!("{}={}", s.name, s.state.label()))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+fn running_ace_services(services: &[AceServiceStatus]) -> Vec<&'static str> {
+    services
+        .iter()
+        .filter(|s| s.state == AceServiceState::Running)
+        .map(|s| s.name)
+        .collect()
+}
+
+fn ace_services_need_attention(services: &[AceServiceStatus]) -> bool {
+    services.iter().any(|s| {
+        matches!(
+            s.state,
+            AceServiceState::Running | AceServiceState::StartPending | AceServiceState::StopPending
+        )
+    })
+}
+
+fn ace_running_mask(services: &[AceServiceStatus]) -> u8 {
+    let mut mask = 0u8;
+    for s in services {
+        if s.state == AceServiceState::Running {
+            if let Some(i) = ACE_SERVICES.iter().position(|&name| name == s.name) {
+                mask |= 1u8 << i;
+            }
+        }
+    }
+    mask
+}
+
 /// The platform gates that decide whether the pinned pmxdrv can load at all,
 /// plus what installing it looks like from the outside. All values are
 /// readable without the driver, so this runs before anything is deployed -
@@ -1251,7 +1399,7 @@ const SECURE_PCI_REFUSAL: &str = "REFUSED: the Windows \"secure PCI\" tier is ar
 ///   SHA256, authentihashes and imphash all absent from both the OS-delivered
 ///   and the downloadable policies, with in-list control hashes verified), so
 ///   blocklist/HVCI being ON refuses nothing until Microsoft adds the hash.
-fn preflight() {
+fn preflight(ace_services: &[AceServiceStatus]) {
     let blocklist = hklm_dword(CI_CONFIG, "VulnerableDriverBlocklistEnable");
     let hvci = hklm_dword(HVCI_SCENARIO, "Enabled");
     let secure_boot = hklm_dword(SECUREBOOT_STATE, "UEFISecureBootEnabled");
@@ -1298,6 +1446,14 @@ fn preflight() {
             None => yellow("query failed"),
         }
     );
+    if let Some(summary) = ace_service_summary(ace_services) {
+        let rendered = if ace_services_need_attention(ace_services) {
+            yellow(&summary)
+        } else {
+            summary
+        };
+        println!("{} ACE anti-cheat services    = {}", tag("PLATFORM:"), rendered);
+    }
     // #418: only the registry-absent + SDEV-present combination queries WMI;
     // the result (including a failure/timeout) is cached process-wide so
     // ensure_driver()/ensure_pmx() never pay a second query. Every other
@@ -2510,6 +2666,7 @@ fn pci_lines() -> Vec<String> {
 struct InventorySummary {
     secure_boot: Option<u32>,
     chassis_laptop: bool,
+    ace_services: Vec<AceServiceStatus>,
 }
 
 /// Print the inventory block (stable `KEY:` line prefixes - the block is
@@ -2755,6 +2912,7 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
     InventorySummary {
         secure_boot: hklm_dword(SECUREBOOT_STATE, "UEFISecureBootEnabled"),
         chassis_laptop: chassis.starts_with("laptop"),
+        ace_services: query_ace_services(),
     }
 }
 
@@ -2770,6 +2928,18 @@ fn inventory_advisories(gpus: &[Gpu], inv: &InventorySummary) {
             yellow(
                 "ADVISORY: Secure Boot ON - the EFI stick needs the FFS/driver form or a db-signed EFI; the in-OS ssdiag probe may not load here (field reports show it running on some SB-ON machines - just try it) (FAQ: Secure Boot)"
             )
+        );
+    }
+    let running_ace = running_ace_services(&inv.ace_services);
+    if !running_ace.is_empty() {
+        any = true;
+        let first = running_ace[0];
+        println!(
+            "{}",
+            yellow(&format!(
+                "ADVISORY: Tencent ACE anti-cheat service(s) RUNNING: {} - can block the temporary probe driver at StartService with win32 31/1450 (issues #388/#510) without CodeIntegrity/Defender events. Exit the game/ACE client, then stop the service(s) from an elevated prompt (e.g. `sc stop {first}`), run ssdiag, and restore (`sc start {first}`), or rerun ssdiag with explicit --pause-ace to pause/restore automatically around driver start. Do not uninstall ACE or the game; see docs/ssdiag-platform-gates.md section 2b.",
+                running_ace.join(", ")
+            ))
         );
     }
     for g in gpus {
@@ -3606,7 +3776,9 @@ fn verify_embedded_hash() -> Result<(), String> {
 /// Human-readable English explanation for common Win32 `StartService` errors on
 /// the temporary probe driver. Pure so the mapping is unit-tested without
 /// touching the SCM.
-fn start_service_error_message(service: &str, err: u32) -> String {
+fn start_service_error_message(service: &str, err: u32, backend: &str) -> String {
+    let is_ts = backend.eq_ignore_ascii_case("throttlestop");
+    let device = if is_ts { "ThrottleStop/SSDIAG_TS" } else { "PMXDRV" };
     let code = match err {
         2 => "ERROR_FILE_NOT_FOUND",
         3 => "ERROR_PATH_NOT_FOUND",
@@ -3625,25 +3797,51 @@ fn start_service_error_message(service: &str, err: u32) -> String {
         format!("StartService failed for {service}: win32 {err} ({code})")
     };
     let hint = match err {
-        1450 => format!(
-            "Meaning: Windows SCM/kernel refused to start the temporary probe driver.\n\
-             This is not a GPU or unlock failure, and it is not necessarily a RAM shortage.\n\
-             Common causes and what to try:\n\
-             - Security software blocked the driver: e.g. Huorong's \"vulnerable-driver block\" can block ssdiag-pmxdrv-<pid>.sys; adding the exe/folder to its trust zone is not enough. Add the pmxdrv SHA1 exception 9e5fcaea33c9a181c56f7d0e4d9c42f8edead252 (SHA-256 b1a8ee1222eea5f199028d90b9b77c2acf46d6d84a9e125403b2888c6f681c72) and retry.\n\
-             - A leftover service or device from an earlier run: check `sc query {service}`, `%TEMP%\\ssdiag-pmxdrv-*.sys`, and the \\Device\\Pmxdrv / \\DosDevices\\PMXDRV device names (pmxdrv build).\n\
-             - Resource pressure: reboot and retry."
-        ),
-        31 => format!(
-            "Meaning: the driver's DriverEntry failed or the kernel refused to load it.\n\
-             Common causes and what to try:\n\
-             - A stale device/symlink or leftover service from an earlier crashed run: reboot to clear, check `sc query {service}`, then retry.\n\
-             - Another tool already owns the PMXDRV device/symlink; do not run concurrent probe drivers.\n\
-             - If pmxdrv DriverEntry consistently returns 31 on this machine, try the opt-in ThrottleStop build (`cargo build --release --features throttlestop`)."
-        ),
+        1450 => {
+            let exception = if is_ts {
+                "add the bundled ThrottleStop.sys SHA-256 exception 16f83f056177c4ec24c7e99d01ca9d9d6713bd0497eeedb777a3ffefa99c97f0 to its allow list"
+            } else {
+                "e.g. Huorong's \"vulnerable-driver block\" can block ssdiag-pmxdrv-<pid>.sys; adding the exe/folder to its trust zone is not enough. Add the pmxdrv SHA1 exception 9e5fcaea33c9a181c56f7d0e4d9c42f8edead252 (SHA-256 b1a8ee1222eea5f199028d90b9b77c2acf46d6d84a9e125403b2888c6f681c72)"
+            };
+            let leftovers = if is_ts {
+                r"%TEMP%\ssdiag-throttlestop-*.sys, and the \\.\SSDIAG_TS / \\.\ThrottleStop device names"
+            } else {
+                r"%TEMP%\ssdiag-pmxdrv-*.sys, and the \Device\Pmxdrv / \DosDevices\PMXDRV device names"
+            };
+            format!(
+                "Meaning: Windows SCM/kernel refused to start the temporary probe driver.\n\
+                 This is not a GPU or unlock failure, and it is not necessarily a RAM shortage.\n\
+                 Common causes and what to try:\n\
+                 - Security software blocked the driver: {exception} and retry.\n\
+                 - A leftover service or device from an earlier run: check `sc query {service}`, {leftovers}.\n\
+                 - Anti-cheat kernel drivers: Tencent ACE-BOOT (and related ACE services) can refuse the probe at this stage with win32 31/1450; see the PLATFORM: ACE line and docs/ssdiag-platform-gates.md section 2b, or use explicit --pause-ace if not already set.\n\
+                 - Resource pressure: reboot and retry."
+            )
+        }
+        31 => {
+            let throttle_line = if is_ts {
+                "- This build already uses the ThrottleStop transport; check stale service/device state, anti-cheat/AV kernel blocking, then reboot and retry."
+            } else {
+                "- If pmxdrv DriverEntry consistently returns 31 on this machine, try the opt-in ThrottleStop build (`cargo build --release --features throttlestop`)."
+            };
+            format!(
+                "Meaning: the driver's DriverEntry failed or the kernel refused to load it.\n\
+                 Common causes and what to try:\n\
+                 - A stale device/symlink or leftover service from an earlier crashed run: reboot to clear, check `sc query {service}`, then retry.\n\
+                 - Another tool already owns the {device} device/symlink; do not run concurrent probe drivers.\n\
+                 - Anti-cheat kernel drivers: Tencent ACE-BOOT (and related ACE services) can refuse the probe at this stage with win32 31/1450; see the PLATFORM: ACE line and docs/ssdiag-platform-gates.md section 2b, or use explicit --pause-ace if not already set.\n\
+                 {throttle_line}"
+            )
+        }
         577 => "Meaning: Windows code-integrity policy rejected the driver signature (ERROR_INVALID_IMAGE_HASH).
 What to try: Secure Boot/code-integrity policy does not trust this exact driver image; use a host/policy that accepts the pinned driver or the signed normal build.".to_string(),
-        1275 => "Meaning: Windows or a security product blocked this driver (ERROR_DRIVER_BLOCKED).
-What to try: check Microsoft's vulnerable-driver blocklist, HVCI and AV/EDR quarantine logs; the opt-in ThrottleStop fallback is especially likely to be blocked by policy.".to_string(),
+        1275 => if is_ts {
+            "Meaning: Windows or a security product blocked this driver (ERROR_DRIVER_BLOCKED).
+What to try: check Microsoft's vulnerable-driver blocklist, HVCI and AV/EDR quarantine logs; this ThrottleStop build is especially likely to be blocked by policy.".to_string()
+        } else {
+            "Meaning: Windows or a security product blocked this driver (ERROR_DRIVER_BLOCKED).
+What to try: check Microsoft's vulnerable-driver blocklist, HVCI and AV/EDR quarantine logs; the opt-in ThrottleStop fallback is especially likely to be blocked by policy.".to_string()
+        },
         1084 => "Meaning: Windows refused the service in Safe Mode because it is not on the SafeBoot whitelist (ERROR_NOT_SAFEBOOT_SERVICE).
 What to try: run ssdiag from normal mode, or stage the Safe Mode whitelist with `ssdiag --safeboot-arm`, reboot to Safe Mode, then `ssdiag --safeboot-disarm` when done.".to_string(),
         5 => "Meaning: access denied (ERROR_ACCESS_DENIED).
@@ -3659,6 +3857,260 @@ What to try: check the service/driver state and AV/EDR logs, then retry from an 
     };
     format!("{head}
 {hint}")
+}
+
+fn ace_running_start_hint(services: &[AceServiceStatus], pause_attempted: bool) -> Option<String> {
+    let running = running_ace_services(services);
+    if running.is_empty() {
+        return None;
+    }
+    let first = running[0];
+    let advice = if pause_attempted {
+        format!(
+            "The --pause-ace attempt was made for this StartService call and the service(s) are \
+             RUNNING again now. If the stop failed or the ACE client auto-restarted them, exit the \
+             game/ACE client and either retry with --pause-ace or stop them manually (e.g. \
+             `sc stop {first}`), run ssdiag, then restore (`sc start {first}`). If StartService \
+             still failed while they were stopped, another cause is likely; do not uninstall ACE \
+             or the game."
+        )
+    } else {
+        format!(
+            "Tencent ACE-BOOT can block the temporary probe driver at StartService with win32 \
+             31/1450 without CodeIntegrity/Defender events (issues #388/#510). Exit the game/ACE \
+             client, then stop the service(s) from an elevated prompt (e.g. `sc stop {first}`), \
+             rerun ssdiag, and restore (`sc start {first}`); or rerun ssdiag with explicit \
+             `--pause-ace` to pause/restore automatically around driver start. Do not uninstall \
+             ACE or the game."
+        )
+    };
+    Some(format!(
+        "ACE anti-cheat service(s) RUNNING: {}.\n{advice}",
+        running.join(", ")
+    ))
+}
+
+fn start_service_failure_message(service: &str, err: u32, backend: &str) -> String {
+    let mut msg = start_service_error_message(service, err, backend);
+    if matches!(err, 31 | 1450) {
+        let pause_attempted = ACE_PAUSE_OPT_IN.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(hint) = ace_running_start_hint(&query_ace_services(), pause_attempted) {
+            msg.push('\n');
+            msg.push_str(&hint);
+        }
+    }
+    msg
+}
+
+fn stop_ace_service(mgr: win::Handle, name: &str) -> Result<(), String> {
+    let name_w = wide(name);
+    let svc = unsafe { win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_STOP | SERVICE_QUERY_STATUS) };
+    if svc.is_null() {
+        return Err(format!("OpenService failed: win32 {}", last_err()));
+    }
+    let result = service_stop_and_wait(svc);
+    unsafe { win::CloseServiceHandle(svc); }
+    result
+}
+
+fn ensure_ace_service_running(mgr: win::Handle, name: &str) -> Result<bool, String> {
+    let name_w = wide(name);
+    let svc = unsafe {
+        win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_START | SERVICE_QUERY_STATUS)
+    };
+    if svc.is_null() {
+        return Err(format!("OpenService failed: win32 {}", last_err()));
+    }
+    let result = (|| -> Result<bool, String> {
+        let mut st = win::ServiceStatus::default();
+        if unsafe { win::QueryServiceStatus(svc, &mut st) } != 0 && st.current_state == SERVICE_RUNNING {
+            return Ok(false);
+        }
+        if st.current_state == SERVICE_STOP_PENDING {
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let mut cur = win::ServiceStatus::default();
+                if unsafe { win::QueryServiceStatus(svc, &mut cur) } != 0 {
+                    st = cur;
+                    if st.current_state != SERVICE_STOP_PENDING {
+                        break;
+                    }
+                }
+            }
+            if st.current_state == SERVICE_STOP_PENDING {
+                return Err("still STOP_PENDING after 5s".into());
+            }
+            if st.current_state == SERVICE_RUNNING {
+                return Ok(false);
+            }
+        }
+        if unsafe { win::StartServiceW(svc, 0, ptr::null()) } == 0 {
+            let err = last_err();
+            let mut now = win::ServiceStatus::default();
+            let running_now = unsafe { win::QueryServiceStatus(svc, &mut now) } != 0
+                && now.current_state == SERVICE_RUNNING;
+            if err != ERROR_SERVICE_ALREADY_RUNNING && !running_now {
+                return Err(format!("StartService failed: win32 {err}"));
+            }
+        }
+        for _ in 0..50 {
+            let mut cur = win::ServiceStatus::default();
+            if unsafe { win::QueryServiceStatus(svc, &mut cur) } != 0
+                && cur.current_state == SERVICE_RUNNING
+            {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err("start did not reach RUNNING within 5s".into())
+    })();
+    unsafe { win::CloseServiceHandle(svc); }
+    result
+}
+
+/// Start one of the ACE services --pause-ace stopped, waiting for SCM to report
+/// RUNNING again. Called from the guard on the normal path and from the
+/// panic/console cleanup hooks; bits stay set on failure so cleanup retries.
+fn restore_ace_services() {
+    let mask = ACE_PAUSED_MASK.load(std::sync::atomic::Ordering::SeqCst);
+    if mask == 0 {
+        return;
+    }
+    let mgr = unsafe { win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+    if mgr.is_null() {
+        let err = last_err();
+        let names: Vec<&str> = ACE_SERVICES
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1u8 << i) != 0)
+            .map(|(_, &name)| name)
+            .collect();
+        eprintln!(
+            "warning: --pause-ace: OpenSCManager failed (win32 {err}); could not restore ACE service(s): {} - run `sc start <service>` from an elevated prompt",
+            names.join(", ")
+        );
+        return;
+    }
+    // Two passes so a dependency among the stopped ACE services cannot make the
+    // first start fail permanently. A service that is already RUNNING (for
+    // example because its own guard auto-restarted it) is verified and cleared.
+    for pass in 0..2 {
+        let current = ACE_PAUSED_MASK.load(std::sync::atomic::Ordering::SeqCst);
+        let mut failed = false;
+        for (i, &name) in ACE_SERVICES.iter().enumerate() {
+            let bit = 1u8 << i;
+            if current & bit == 0 {
+                continue;
+            }
+            match ensure_ace_service_running(mgr, name) {
+                Ok(started) => {
+                    ACE_PAUSED_MASK.fetch_and(!bit, std::sync::atomic::Ordering::SeqCst);
+                    if started {
+                        println!("ACE pause: restored {name} (RUNNING)");
+                    } else {
+                        println!("ACE pause: {name} is already RUNNING (restore verified)");
+                    }
+                }
+                Err(e) if pass == 0 => {
+                    failed = true;
+                    let _ = e;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "warning: --pause-ace: could not restore {name}: {e} - run `sc start {name}` from an elevated prompt"
+                    );
+                }
+            }
+        }
+        if pass == 0 && failed {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            continue;
+        }
+        break;
+    }
+    unsafe { win::CloseServiceHandle(mgr); }
+}
+
+struct AcePauseGuard;
+
+impl Drop for AcePauseGuard {
+    fn drop(&mut self) {
+        restore_ace_services();
+    }
+}
+
+/// Opt-in (`--pause-ace`): stop known RUNNING ACE services immediately around
+/// the probe service's StartService call and restore them as soon as it returns.
+/// This is best-effort: service ACLs/self-protection/auto-restart can refuse
+/// the stop or start; every failure is printed and the restore is retried by
+/// cleanup if needed.
+fn pause_ace_for_driver_start() -> AcePauseGuard {
+    if !ACE_PAUSE_OPT_IN.load(std::sync::atomic::Ordering::Relaxed) {
+        return AcePauseGuard;
+    }
+    let services = query_ace_services();
+    let mask = ace_running_mask(&services);
+    if mask == 0 {
+        println!("ACE pause: --pause-ace: no running known ACE services; nothing to pause");
+        return AcePauseGuard;
+    }
+    let names: Vec<&str> = ACE_SERVICES
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1u8 << i) != 0)
+        .map(|(_, &name)| name)
+        .collect();
+    println!(
+        "ACE pause: --pause-ace: pausing {} just for the driver start ...",
+        names.join(", ")
+    );
+    // Set the restore bits before the first stop so the panic/console cleanup
+    // hooks can restore the services even if this process dies mid-pause.
+    ACE_PAUSED_MASK.fetch_or(mask, std::sync::atomic::Ordering::SeqCst);
+    let mgr = unsafe { win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+    if mgr.is_null() {
+        let err = last_err();
+        eprintln!(
+            "warning: --pause-ace: OpenSCManager failed (win32 {err}); continuing without pausing ACE"
+        );
+        ACE_PAUSED_MASK.fetch_and(!mask, std::sync::atomic::Ordering::SeqCst);
+        return AcePauseGuard;
+    }
+    for (i, &name) in ACE_SERVICES.iter().enumerate() {
+        let bit = 1u8 << i;
+        if mask & bit == 0 {
+            continue;
+        }
+        match stop_ace_service(mgr, name) {
+            Ok(()) => println!("ACE pause: stopped {name}"),
+            Err(e) => {
+                eprintln!(
+                    "warning: --pause-ace: could not stop {name}: {e} - continuing; ACE may still block StartService"
+                );
+                // If it is still RUNNING, no restore is needed for this service;
+                // keep the bit only when the stop state is uncertain.
+                if query_ace_services()
+                    .iter()
+                    .any(|s| s.name == name && s.state == AceServiceState::Running)
+                {
+                    ACE_PAUSED_MASK.fetch_and(!bit, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+    }
+    unsafe { win::CloseServiceHandle(mgr); }
+    AcePauseGuard
+}
+
+/// StartServiceW with the opt-in ACE pause bracketing only the SCM call. Last
+/// error is captured before the guard's restore runs (Win32 calls inside restore
+/// would overwrite it).
+fn start_service_with_ace_pause(svc: win::Handle) -> u32 {
+    let guard = pause_ace_for_driver_start();
+    let ok = unsafe { win::StartServiceW(svc, 0, ptr::null()) } != 0;
+    let err = if ok { 0 } else { last_err() };
+    drop(guard);
+    err
 }
 
 /// Extract + service-create + start. Service name is OURS (SSDIAG_PMXDRV) so
@@ -3743,8 +4195,8 @@ fn deploy_driver() -> Result<(), String> {
             win::CloseServiceHandle(mgr);
             return Err(format!("CreateService failed: win32 {err}"));
         }
-        if win::StartServiceW(svc, 0, ptr::null()) == 0 {
-            let err = last_err();
+        let err = start_service_with_ace_pause(svc);
+        if err != 0 {
             if err == ERROR_NOT_SAFEBOOT_SERVICE {
                 // Safe mode: the whitelist gate (SCM layer; the kernel's own
                 // loader enforces the same list one floor down - ZwLoadDriver
@@ -3761,8 +4213,9 @@ fn deploy_driver() -> Result<(), String> {
                 println!("StartService refused: win32 1084 (ERROR_NOT_SAFEBOOT_SERVICE) - safe-mode whitelist gate");
                 println!("attempting in-session self-heal: writing the SafeBoot whitelist keys ...");
                 let healed = stage_safeboot_keys().and_then(|()| {
-                    if win::StartServiceW(svc, 0, ptr::null()) == 0 {
-                        Err(format!("retry StartService failed: win32 {}", last_err()))
+                    let retry_err = start_service_with_ace_pause(svc);
+                    if retry_err != 0 {
+                        Err(format!("retry StartService failed: win32 {retry_err}"))
                     } else {
                         Ok(())
                     }
@@ -3793,7 +4246,7 @@ fn deploy_driver() -> Result<(), String> {
             win::DeleteService(svc);
             win::CloseServiceHandle(svc);
             win::CloseServiceHandle(mgr);
-            return Err(start_service_error_message(SERVICE_NAME, err));
+            return Err(start_service_failure_message(SERVICE_NAME, err, "pmxdrv"));
         }
         win::CloseServiceHandle(svc);
         win::CloseServiceHandle(mgr);
@@ -3876,6 +4329,9 @@ fn cleanup_driver() {
         // behind when a racing invocation died before cleanup).
         let _ = std::fs::remove_file(std::env::temp_dir().join(TEMP_SYS));
     }
+    // --pause-ace: normally restored by the guard right after StartService;
+    // this retries any service whose restore failed or was interrupted.
+    restore_ace_services();
 }
 
 #[cfg(not(feature = "throttlestop"))]
@@ -4154,12 +4610,16 @@ mod ts {
                 win::CloseServiceHandle(mgr);
                 return Err(format!("ThrottleStop CreateService failed: win32 {err}"));
             }
-            if win::StartServiceW(svc, 0, ptr::null()) == 0 {
-                let err = last_err();
+            let err = super::start_service_with_ace_pause(svc);
+            if err != 0 {
                 win::DeleteService(svc);
                 win::CloseServiceHandle(svc);
                 win::CloseServiceHandle(mgr);
-                return Err(super::start_service_error_message(SERVICE_NAME, err));
+                return Err(super::start_service_failure_message(
+                    SERVICE_NAME,
+                    err,
+                    "ThrottleStop",
+                ));
             }
             win::CloseServiceHandle(svc);
             win::CloseServiceHandle(mgr);
@@ -14973,6 +15433,7 @@ fn run() -> i32 {
             }
             "--safeboot-arm" => sb_arm = true,
             "--safeboot-disarm" => sb_disarm = true,
+            "--pause-ace" => ACE_PAUSE_OPT_IN.store(true, std::sync::atomic::Ordering::Relaxed),
             "--timing" => TIMING.store(true, std::sync::atomic::Ordering::Relaxed),
             "--help" | "-h" => {
                 print!(
@@ -15168,6 +15629,14 @@ OPTIONS:
                    NORMAL mode; includes a start/stop proof round). Undo: --safeboot-disarm
   --safeboot-disarm  remove that staging completely (SafeBoot keys, service, persistent copy) -
                    run elevated in NORMAL mode
+  --pause-ace      explicit opt-in: if Tencent ACE anti-cheat services (ACE-BOOT/ACE-BASE/
+                   ACE-GUARD) are RUNNING, stop them just before the temporary probe driver's
+                   StartService and restore them immediately after that SCM call; each
+                   stop/restore is printed and verified, startup types/files are never changed,
+                   and cleanup retries a failed restore. Requires elevation (same as deploying
+                   the driver). Best-effort: service ACLs, self-protection or the ACE client can
+                   refuse/restart it - exit the game/ACE client first. Does not apply to
+                   --inventory/--dry-run/--cmp40hx-gen3.
   --dry-run        print the platform gates + discovered cards, load nothing
   --inventory      print the unelevated read-only hardware inventory block (OS, CPU, board,
                    BIOS, chassis, RAM slots/speeds, disks and partitions, other PCI devices,
@@ -15256,6 +15725,10 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     }
     if poke_off.is_some() {
         eprintln!("--target-offset without a following --value (each offset needs exactly one value)");
+        return 2;
+    }
+    if ACE_PAUSE_OPT_IN.load(std::sync::atomic::Ordering::Relaxed) && (inv_only || dry || cmp40hx_gen3) {
+        eprintln!("--pause-ace applies only when ssdiag starts its temporary probe driver (not with --inventory, --dry-run, or --cmp40hx-gen3)");
         return 2;
     }
     // RIR is default-on and only ever runs inside the --fuserows path, so a
@@ -15473,7 +15946,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     let inv = inventory_header(&gpus, &skipped);
     stage("inventory");
     if inv_only {
-        preflight();
+        preflight(&inv.ace_services);
         inventory_advisories(&gpus, &inv);
         println!("inventory complete - read-only, nothing was loaded or written");
         println!("posting this block? review it and redact anything you consider personal first");
@@ -15514,13 +15987,13 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         for g in &gpus {
             println!("DRY-RUN card: {} ({} range(s), bdf {:?})", g.id, g.ranges.len(), g.bdf);
         }
-        preflight();
+        preflight(&inv.ace_services);
         inventory_advisories(&gpus, &inv);
         println!("DRY-RUN: {} NVIDIA range set(s) discovered, nothing was loaded or written", gpus.len());
         return 0;
     }
 
-    preflight();
+    preflight(&inv.ace_services);
     inventory_advisories(&gpus, &inv);
     stage("platform gates");
     let drv = match ensure_driver(preopened) {
@@ -25276,30 +25749,87 @@ mod tests {
     }
 
     #[test]
+    fn ace_service_state_and_summary_cover_all_states() {
+        assert_eq!(ace_service_state_from_raw(SERVICE_STOPPED), AceServiceState::Stopped);
+        assert_eq!(
+            ace_service_state_from_raw(SERVICE_START_PENDING),
+            AceServiceState::StartPending
+        );
+        assert_eq!(
+            ace_service_state_from_raw(SERVICE_STOP_PENDING),
+            AceServiceState::StopPending
+        );
+        assert_eq!(ace_service_state_from_raw(SERVICE_RUNNING), AceServiceState::Running);
+        assert_eq!(ace_service_state_from_raw(7), AceServiceState::Other(7));
+
+        let none: Vec<AceServiceStatus> = ACE_SERVICES
+            .iter()
+            .map(|&name| AceServiceStatus { name, state: AceServiceState::NotInstalled })
+            .collect();
+        assert!(ace_service_summary(&none).is_none());
+        assert!(!ace_services_need_attention(&none));
+        assert_eq!(ace_running_mask(&none), 0);
+        assert!(ace_running_start_hint(&none, false).is_none());
+
+        let mixed = vec![
+            AceServiceStatus { name: "ACE-BOOT", state: AceServiceState::Running },
+            AceServiceStatus { name: "ACE-BASE", state: AceServiceState::Stopped },
+            AceServiceStatus { name: "ACE-GUARD", state: AceServiceState::Unreadable(5) },
+        ];
+        assert_eq!(
+            ace_service_summary(&mixed).as_deref(),
+            Some("ACE-BOOT=RUNNING, ACE-BASE=STOPPED, ACE-GUARD=unreadable (win32 5)")
+        );
+        assert_eq!(running_ace_services(&mixed), vec!["ACE-BOOT"]);
+        assert!(ace_services_need_attention(&mixed));
+        assert_eq!(ace_running_mask(&mixed), 0b001);
+        let hint = ace_running_start_hint(&mixed, false).expect("running ACE hint");
+        assert!(hint.contains("ACE-BOOT"), "{hint}");
+        assert!(hint.contains("sc stop ACE-BOOT"), "{hint}");
+        assert!(hint.contains("--pause-ace"), "{hint}");
+        let paused_hint = ace_running_start_hint(&mixed, true).expect("pause attempt hint");
+        assert!(paused_hint.contains("--pause-ace attempt"), "{paused_hint}");
+        assert!(paused_hint.contains("another cause is likely"), "{paused_hint}");
+    }
+
+    #[test]
     fn start_service_error_messages_are_human_readable() {
-        let m1450 = start_service_error_message(SERVICE_NAME, 1450);
+        let m1450 = start_service_error_message(SERVICE_NAME, 1450, "pmxdrv");
         assert!(m1450.contains("ERROR_NO_SYSTEM_RESOURCES"), "{m1450}");
         assert!(m1450.contains("not a GPU or unlock failure"), "{m1450}");
         assert!(m1450.contains("Huorong"), "{m1450}");
         assert!(m1450.contains("9e5fcaea33c9a181c56f7d0e4d9c42f8edead252"), "{m1450}");
+        assert!(m1450.contains("ACE-BOOT"), "{m1450}");
+        assert!(m1450.contains("--pause-ace"), "{m1450}");
         assert!(m1450.contains("sc query SSDIAG_PMXDRV"), "{m1450}");
 
-        let m31 = start_service_error_message(SERVICE_NAME, 31);
+        let ts1450 = start_service_error_message("SSDIAG_TS", 1450, "ThrottleStop");
+        assert!(ts1450.contains("ThrottleStop.sys SHA-256 exception"), "{ts1450}");
+        assert!(ts1450.contains("16f83f056177c4ec24c7e99d01ca9d9d6713bd0497eeedb777a3ffefa99c97f0"), "{ts1450}");
+        assert!(!ts1450.contains("Huorong"), "{ts1450}");
+
+        let m31 = start_service_error_message(SERVICE_NAME, 31, "pmxdrv");
         assert!(m31.contains("ERROR_GEN_FAILURE"), "{m31}");
         assert!(m31.contains("DriverEntry"), "{m31}");
-        assert!(m31.contains("ThrottleStop"), "{m31}");
+        assert!(m31.contains("try the opt-in ThrottleStop build"), "{m31}");
+        assert!(m31.contains("ACE-BOOT"), "{m31}");
+        assert!(m31.contains("--pause-ace"), "{m31}");
         assert!(m31.contains("sc query SSDIAG_PMXDRV"), "{m31}");
 
-        let m577 = start_service_error_message(SERVICE_NAME, 577);
+        let ts31 = start_service_error_message("SSDIAG_TS", 31, "ThrottleStop");
+        assert!(ts31.contains("already uses the ThrottleStop transport"), "{ts31}");
+        assert!(!ts31.contains("try the opt-in ThrottleStop build"), "{ts31}");
+
+        let m577 = start_service_error_message(SERVICE_NAME, 577, "pmxdrv");
         assert!(m577.contains("ERROR_INVALID_IMAGE_HASH"), "{m577}");
-        let m1275 = start_service_error_message(SERVICE_NAME, 1275);
+        let m1275 = start_service_error_message(SERVICE_NAME, 1275, "pmxdrv");
         assert!(m1275.contains("ERROR_DRIVER_BLOCKED"), "{m1275}");
         assert!(m1275.contains("blocklist"), "{m1275}");
-        let m1084 = start_service_error_message(SERVICE_NAME, 1084);
+        let m1084 = start_service_error_message(SERVICE_NAME, 1084, "pmxdrv");
         assert!(m1084.contains("ERROR_NOT_SAFEBOOT_SERVICE"), "{m1084}");
-        let m5 = start_service_error_message(SERVICE_NAME, 5);
+        let m5 = start_service_error_message(SERVICE_NAME, 5, "pmxdrv");
         assert!(m5.contains("ERROR_ACCESS_DENIED"), "{m5}");
-        let m999 = start_service_error_message("SSDIAG_TS", 999);
+        let m999 = start_service_error_message("SSDIAG_TS", 999, "ThrottleStop");
         assert!(m999.contains("SSDIAG_TS"), "{m999}");
         assert!(m999.contains("win32 999"), "{m999}");
         assert!(m999.contains("Meaning:"), "{m999}");

@@ -43,7 +43,10 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   (downstream cmp30hx-unlocker-proven) - issue #348), and the block ends in
   advisories: Secure Boot on ("may not load" - field reports show the probe
   running on some SB-ON hosts), Turing in legacy GSP mode (the TDR warning),
-  laptop chassis. Every other mode prints this
+  laptop chassis, and running Tencent ACE anti-cheat services
+  (`ACE-BOOT`/`ACE-BASE`/`ACE-GUARD`, issues #388/#510; the same statuses
+  appear in the `PLATFORM:` block as `ACE anti-cheat services = ...`).
+  Every other mode prints this
   block first, so a full dump carries its own platform context; the line
   prefixes (`OS:` / `RAM SLOT:` / `DISK:` / `PART:` / `PCI DEV:` /
   `GPU n PCI:` / `GPU n VBIOS:` ...) are the format
@@ -178,6 +181,12 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `PRI_RING_PROT` is annotated with the same PLM helper as other PLM rows.
   `tools/diag-unlock.py` mirrors the matrix, prints the shared core/debug
   block before its Pascal scan, and matches the refusal wording.
+  Unreleased: ACE anti-cheat service detection (`PLATFORM:` line + advisory)
+  and dynamic `StartService` 31/1450 hints; error text is now backend-aware
+  (the ThrottleStop build no longer tells the user to try the ThrottleStop
+  build); explicit opt-in `--pause-ace` stops running known ACE services only
+  around the probe driver's `StartService` call and restores/verifies them
+  immediately, with cleanup retries on failure.
   0.9.15 Pascal/10-series read-only full scan (GP100/102/104/106/107/108):
   the default report adds key PTOP/ENUM/FECS/PGC6/PLM registers, GPCCS status,
   topology/OPT status, and all 704 `NV_FUSE` catalog entries from
@@ -383,29 +392,39 @@ When service creation or start fails, ssdiag prints both the raw win32 code
 and an English explanation with common causes. Frequent codes: 1450
 (`ERROR_NO_SYSTEM_RESOURCES`: SCM/kernel refused to start the temporary probe
 driver; not a GPU/unlock failure and not necessarily a RAM shortage—check
-security-software vulnerable-driver blocking such as Huorong, add the pmxdrv
-SHA1 exception `9e5fcaea33c9a181c56f7d0e4d9c42f8edead252`, inspect stale
-service/device/temp files, or reboot), 31 (`ERROR_GEN_FAILURE`: DriverEntry
-or kernel load refusal—stale device/symlink/service, concurrent probe driver,
-or try the ThrottleStop build), 577 (`ERROR_INVALID_IMAGE_HASH`), 1275
-(`ERROR_DRIVER_BLOCKED`), 1084 (`ERROR_NOT_SAFEBOOT_SERVICE`; use
-`--safeboot-arm`/`--safeboot-disarm`), 5 (`ERROR_ACCESS_DENIED`), 1058
-(`ERROR_SERVICE_DISABLED`), and 2/3 (temporary image missing/quarantined).
+security-software vulnerable-driver blocking such as Huorong, add the bundled
+driver's SHA1/SHA-256 exception (default pmxdrv SHA1
+`9e5fcaea33c9a181c56f7d0e4d9c42f8edead252`; ThrottleStop build SHA-256
+`16f83f056177c4ec24c7e99d01ca9d9d6713bd0497eeedb777a3ffefa99c97f0`), inspect
+stale service/device/temp files, or reboot), 31 (`ERROR_GEN_FAILURE`:
+DriverEntry or kernel load refusal—stale device/symlink/service, concurrent
+probe driver, or (default pmxdrv build only) try the ThrottleStop build),
+577 (`ERROR_INVALID_IMAGE_HASH`), 1275 (`ERROR_DRIVER_BLOCKED`), 1084
+(`ERROR_NOT_SAFEBOOT_SERVICE`; use `--safeboot-arm`/`--safeboot-disarm`), 5
+(`ERROR_ACCESS_DENIED`), 1058 (`ERROR_SERVICE_DISABLED`), and 2/3 (temporary
+image missing/quarantined). The hints are backend-aware: the ThrottleStop
+build no longer suggests trying the ThrottleStop build.
 
 Kernel-mode blocking is not limited to antivirus/EDR: anti-cheat drivers can
-block the temporary probe driver at the same `StartService` stage (issue
-#388). Tencent ACE (Anti-Cheat Expert)'s `ACE-BOOT` kernel driver was
+block the temporary probe driver at the same `StartService` stage (issues
+#388/#510). Tencent ACE (Anti-Cheat Expert)'s `ACE-BOOT` kernel driver was
 confirmed across multiple field reports: while it is running, ssdiag can fail
 with `win32 31` (sometimes `1450`) with no CodeIntegrity/Defender block
 events; `sc stop ACE-BOOT` made the scan succeed immediately and `sc start
-ACE-BOOT` reproduced the failure. This is a temporary conflict - **do not
-uninstall ACE or the game, and no ACE files are modified**: exit the game/ACE
-client, stop `ACE-BOOT` from an elevated prompt, run ssdiag, then `sc start
-ACE-BOOT` (or reboot) to restore it. ACE protection is paused only while
-stopped; restore the service right after the scan so the ACE installation and
-later use are unaffected. Some ACE clients self-protect or auto-restart the
-service; fully exit the client first (one #388 report only passed after a
-temporary uninstall/reinstall). See
+ACE-BOOT` reproduced the failure. ssdiag now detects known ACE services
+(`ACE-BOOT`, `ACE-BASE`, `ACE-GUARD`) read-only in the `PLATFORM:` block and
+inventory advisory, and the 31/1450 error path re-queries them and appends an
+ACE-specific hint. This is a temporary conflict - **do not uninstall ACE or
+the game, and no ACE files are modified**: exit the game/ACE client, stop the
+running service(s) from an elevated prompt (`sc stop ACE-BOOT`), run ssdiag,
+then `sc start ACE-BOOT` (or reboot) to restore them. Explicit opt-in
+`--pause-ace` automates that best-effort pause/restore only around the
+temporary probe driver's `StartService` call (startup types/files are never
+changed; each stop/restore is printed and verified; a failed restore is
+retried by the cleanup hooks). It requires elevation and still cannot defeat
+service ACLs/self-protection; if the ACE client auto-restarts the service,
+fully exit it first (one #388 report only passed after a temporary
+uninstall/reinstall). See
 [`docs/ssdiag-platform-gates.md` §2b](../../docs/ssdiag-platform-gates.md).
 
 ### ThrottleStop fallback (`--features throttlestop`)
@@ -485,6 +504,14 @@ Before any deploy, the tool prints three platform gates (also via
   downloadable policy — no `pmxdrv` entry in any hash form, while in-list
   control hashes do match). These gates refuse nothing for this driver until
   Microsoft adds the hash; see issue #40 for the full evidence trail.
+- **ACE anti-cheat services** — informational/advisory: `preflight` queries the
+  known Tencent ACE services (`ACE-BOOT`, `ACE-BASE`, `ACE-GUARD`) read-only
+  and prints `ACE anti-cheat services = ...` when any are installed; a running
+  service triggers an advisory because `ACE-BOOT` can make `StartService`
+  fail with win32 31/1450 (issues #388/#510). This is never a hard gate.
+  `--pause-ace` is an explicit opt-in that stops running known ACE services
+  only around the temporary probe driver's `StartService` call and restores
+  them immediately afterwards (see StartService error hints above).
 
 The historical "pmxdrv blocked" experience comes from a different binary: the
 2010-era file circulating as `pmxdrv.sys` was WinRing0 1.2.2, which the
@@ -498,6 +525,7 @@ pre-fix build of the Eclypsium-disclosed flaw (CVE-2019-11147, compiled
 ssdiag                              # dump every NVIDIA display GPU (auto-discovers BAR0 per card)
 ssdiag --inventory                  # unelevated hardware block + family verdict + advisories, exit
 ssdiag --dry-run                    # print platform gates + discovered cards, load nothing
+ssdiag --pause-ace                  # explicit opt-in: pause running ACE services only around driver start
 ssdiag --prom-bit                   # read-only VBIOS PROM (BAR0+0x300000) BIT / ucode table metadata
 ssdiag --fuserows                   # guarded fuse-row capture (+GA10x tail, fingerprint)
 ssdiag --fuserows --fuse-window --fuse-json fuse.json
@@ -925,7 +953,10 @@ one command line.
   cmp_gen3 stage having run this boot.
 - BYOVD caveat applies (cmp50hx precedent): some anti-cheats frown on kernel
   driver use — this one lives for the duration of the probe only, but a
-  simultaneous anti-cheat session may still complain.
+  simultaneous anti-cheat session may still complain. The default run never
+  stops third-party services; `--pause-ace` is the explicit opt-in and still
+  requires exiting the game/ACE client first when the client self-protects or
+  auto-restarts its services.
 - The transport protocol is copied byte-for-byte from nvoc
   `core/src/kmd/pmxdrv.rs` (reverse-engineered + live-verified there); the
   transport definitions must match the driver protocol.

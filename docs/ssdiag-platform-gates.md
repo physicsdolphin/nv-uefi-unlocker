@@ -7,6 +7,7 @@
 > 2026-12-30 增补（#418 误拒闭环）：同一注册表值在 VBS-off 机器（ASUS ROG Flow Z13 GZ302EA + RTX 4090 Laptop USB4 eGPU，Win11 26H2 build 26300.10251，SVM disabled / HVCI off / VBS off）上**也可能缺席**；0.8.2+ 的 fail-closed 在 SDEV 在场时因此误拒。修复：**仅当** registry VBS 为 `None` 且 SDEV 在场时回退查询 WMI `Win32_DeviceGuard.VirtualizationBasedSecurityStatus`——`0/1` → 视为未运行放行，`2` / 非预期值 / 查询失败或超时 → 继续 fail-closed；查询结果（含失败）进程内缓存、4 s 超时并 kill+reap 子进程，其他分支不调用 WMI。
 > 2027-01-01 增补（#528 OS 侧场景闭环）：Win11 24H2/26H2 关闭 `EnableVirtualizationBasedSecurity=0`/HVCI/SystemGuard/Secure Boot 后，Windows Hello/ESS 的 `Scenarios\WindowsHello` + `Scenarios\SecureBiometrics` 仍可让 VBS 运行态保持 2（WMI）；SDEV 在场时门继续 armed 是正确拒绝（非 #418 误报）。§2a 补 OS 侧排查路径与 ASUS 默认共存观察，判据不变。
 > 2027-01-01 增补（#388 ACE 内核拦截）：`StartService failed win32 31/1450` 不只有杀毒软件/EDR——腾讯 ACE 反作弊的 `ACE-BOOT` 内核驱动也在同一层拦截临时 `pmxdrv`；#388 多例与 `sc stop ACE-BOOT`/`sc start ACE-BOOT` A/B 闭环。新增 §2b：本质与 AV/EDR 内核钩子同类，只需暂停 `ACE-BOOT`、扫描完成后恢复服务，无需卸载 ACE/游戏。
+> 2027-01-02 增补（#510）：ssdiag 在 `PLATFORM:` / inventory advisory 中只读检测已知 ACE 服务（`ACE-BOOT`/`ACE-BASE`/`ACE-GUARD`），`StartService` 31/1450 错误路径会实时复查并追加 ACE 提示；新增显式 opt-in `--pause-ace`，仅在临时驱动 `StartService` 前后暂停/恢复原本 RUNNING 的已知 ACE 服务并读回验证（不修改启动类型/文件，恢复失败由清理钩子重试）。默认仍不触碰第三方服务。
 
 ## 1. 三个实机案例（同签名、同根因、不同杀软形态）
 
@@ -68,10 +69,10 @@ ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推�
 
 **判读与处理（不影响 ACE 安装，暂停服务→扫描→恢复服务）**：
 
-1. 先看服务状态：`sc query ACE-BOOT`（以及 `ACE-BASE`）是否 RUNNING；注意检查服务名是 `SSDIAG_PMXDRV`，不是旧名 `sc query pmxdrv`。`--inventory` 不需要驱动，仍可正常运行。
-2. **无需卸载 ACE 或游戏，也不改 ACE 文件**：管理员退出游戏/ACE 客户端后执行 `sc stop ACE-BOOT`（必要时停相关 ACE 服务；若改过启动类型，测完改回），运行 `ssdiag`；扫描完成后立即 `sc start ACE-BOOT` 恢复服务（或重启让 ACE 启动项恢复）。暂停期间反作弊保护暂时停止，测完马上恢复，ACE 安装及后续使用不受影响。
+1. 先看服务状态：`ssdiag --inventory` 的 `PLATFORM:` 行现会打印 `ACE anti-cheat services = ACE-BOOT=RUNNING, ...`（也兼容 `sc query ACE-BOOT` / `ACE-BASE` / `ACE-GUARD`）；注意检查服务名是 `SSDIAG_PMXDRV`，不是旧名 `sc query pmxdrv`。`--inventory` 不需要驱动，仍可正常运行。
+2. **无需卸载 ACE 或游戏，也不改 ACE 文件**：管理员退出游戏/ACE 客户端后执行 `sc stop ACE-BOOT`（必要时停相关 ACE 服务；若改过启动类型，测完改回），运行 `ssdiag`；扫描完成后立即 `sc start ACE-BOOT` 恢复服务（或重启让 ACE 启动项恢复）。也可使用显式 opt-in `ssdiag --pause-ace`：工具只在临时驱动 `StartService` 调用前后暂停/恢复原本 RUNNING 的已知 ACE 服务，逐项打印并读回验证，不改启动类型/文件；暂停窗口更短，但仍是 best-effort（服务 ACL/自保护/客户端自动拉起都可能拒绝）。暂停期间反作弊保护暂时停止，测完马上恢复，ACE 安装及后续使用不受影响。
 3. 若 `sc stop` 被自保护/服务守护拒绝或服务自动拉起，先彻底退出游戏/ACE 客户端再试；#388 有一例仅在临时卸载 ACE 客户端后通过，测后应重装恢复。
-4. 区分其他原因：无 CodeIntegrity 3077/3089/577/1275 与 Defender 拦截记录；`--inventory` 异常或 `MAP_PHYS error 5` 属其他层（§1/§2/§2a）。ssdiag 0.9.14 已包含 #388 的失败部署 temp 文件清理与 `StartService` 可读错误提示（提示中此前只列了 Huorong/ThrottleStop，ACE 机制在本节补记；工具不做绕过反作弊驱动的代码规避——这是用户可自行暂停/恢复服务的正常排障路径）。
+4. 区分其他原因：无 CodeIntegrity 3077/3089/577/1275 与 Defender 拦截记录；`--inventory` 异常或 `MAP_PHYS error 5` 属其他层（§1/§2/§2a）。ssdiag 0.9.14 已包含 #388 的失败部署 temp 文件清理与 `StartService` 可读错误提示；31/1450 提示现会动态列出运行中的 ACE 服务并给出 `--pause-ace`/手动 `sc stop` 路径（默认仍不触碰第三方服务，不做绕过反作弊驱动的代码规避）。
 
 ## 3. 平台门行语义
 
@@ -84,6 +85,7 @@ ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推�
 | `WMI VBS status (fallback)` | WMI `root\Microsoft\Windows\DeviceGuard:Win32_DeviceGuard.VirtualizationBasedSecurityStatus` | 仅在 registry VBS 缺席 + SDEV 在场时出现：OFF(0) / configured-not-running(1) → 放行；RUNNING(2) / 非预期值 / unverified（查询失败/超时/不可解析）→ fail-closed；进程内缓存 + 4 s 超时（#418） |
 | `Secure Launch (SystemGuard)` | registry `Scenarios\SystemGuard`（±`SecureLaunch` 别名）`Enabled` | **配置态二级信号（保守保留）**——与 secure PCI 无公开文档关联，同栈机器常齐；仅 VBS==2 正读时参与 armed（SDEV 缺席+VBS 未知不拒，否则误伤普通机器） |
 | `SDEV table (ACPI)` | `GetSystemFirmwareTable('ACPI','SDEV')` | **文档化触发的固件半**（secure kernel 解析强制，0x1EA）；在场 + VBS==2 = tier-2 armed；注册表缺席时在场 + WMI 2/非预期/失败/超时也 armed（fail-closed，#244/#418）；probe 部署前拒绝；关闭 = BIOS ESS 类选项 |
+| `ACE anti-cheat services` | SCM `OpenService/QueryServiceStatus` on `ACE-BOOT`/`ACE-BASE`/`ACE-GUARD` | 只读检测（仅安装/可查询时出现）：RUNNING 仅作 advisory（可在 `StartService` 报 31/1450）；`--pause-ace` 显式 opt-in 仅在驱动启动窗口暂停/恢复 (#388/#510) |
 | `Secure Boot` | registry `SecureBoot\State` | **配置态软门**（0.7.1 起措辞，2026-11-08 依在役数据软化）——ON 时 pinned pmxdrv **可能**拒载（#40 分析背景：Intel/COMODO 交叉签名、无 Microsoft 根、叶证书晚于 2015-07-29 切线，不符 DSE 豁免），但 SB-ON 全量 probe 载入运行已有在役实证（bailu974 记录：`28a0`/MEOW R15，警告照打、驱动实载、完整 MMIO 读数 + `VERDICT UNLOCKED`；机理未知，拒载仍是默认预期）——工具**只打黄字 "may not load, just try"，从不先行拒绝**；真拒载时查 CodeIntegrity 3077/3089，免驱动路径 = EFI 只读采样；0.8.0 起唯一的部署前硬拒是 tier-2（上行） |
 
 ## 4. 解锁判读的旁证增量（B 站例首证）
