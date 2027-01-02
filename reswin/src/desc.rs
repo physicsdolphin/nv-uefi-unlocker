@@ -141,11 +141,14 @@ fn parse_large(tag: u8, body: &[u8]) -> Option<Resource> {
             })
         }
         ACPI_MEMORY24 => {
-            // Information(1) + BaseMin(2) + BaseMax(2) + Alignment(2) + Len(2).
-            let base = u16le(body, 1)? as u64;
-            let max = u16le(body, 3)? as u64;
-            let align = u16le(body, 5)? as u64;
-            let len = u16le(body, 7)? as u64;
+            // ACPI 6.5 §6.4.3.1 (24-Bit Memory Range Descriptor):
+            // Information(1) + BaseMin[23:8](2) + BaseMax[23:8](2) +
+            // Alignment(2, 0 means 64 KiB) + Length[23:8](2).
+            let base = (u16le(body, 1)? as u64) << 8;
+            let max = (u16le(body, 3)? as u64) << 8;
+            let raw_align = u16le(body, 5)? as u64;
+            let align = if raw_align == 0 { 0x1_0000 } else { raw_align };
+            let len = (u16le(body, 7)? as u64) << 8;
             Some(Resource {
                 tag,
                 res_type: ResType::Memory,
@@ -472,6 +475,27 @@ mod tests {
         assert_eq!(r[0].base, 0xE000_0000);
         assert_eq!(r[0].len, 0x0010_0000);
         assert_eq!(r[0].max, 0xE00F_FFFF);
+        assert!(!r[0].bits64);
+    }
+
+    #[test]
+    fn memory24_scales_base_max_len_by_256_and_zero_align_to_64k() {
+        // Legacy option ROM window 0xC0000..0xDFFFF (length 0x20000):
+        // bits [23:8] encoded as 0x0C00, 0x0DF0, align=0 (64 KiB), len=0x0200.
+        let mut v = alloc::vec![0u8; 12];
+        v[0] = ACPI_MEMORY24;
+        v[1..3].copy_from_slice(&9u16.to_le_bytes());
+        v[3] = 0;
+        v[4..6].copy_from_slice(&0x0C00u16.to_le_bytes());
+        v[6..8].copy_from_slice(&0x0DF0u16.to_le_bytes());
+        v[8..10].copy_from_slice(&0u16.to_le_bytes());
+        v[10..12].copy_from_slice(&0x0200u16.to_le_bytes());
+        let r = parse_template(&v);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].base, 0x000C_0000);
+        assert_eq!(r[0].max, 0x000D_F000);
+        assert_eq!(r[0].gran, 0x0001_0000);
+        assert_eq!(r[0].len, 0x0002_0000);
         assert!(!r[0].bits64);
     }
 
