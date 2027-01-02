@@ -159,6 +159,7 @@ const ACPI_MARKERS: &[&str] = &[
     "ACPI-SCAN: hash summary", "ACPI-SCAN: report written",
     "ACPI-SCAN: report write FAILED", "ACPI-DUMP: done", "ACPI-DUMP: no RSDP",
     "ACPI-DUMP: RSDP signature mismatch", "ACPI-DUMP: FACP has no DSDT",
+    "ACPI-WAKE:",
 ];
 
 const ULTRAFAST_FLUSH_MARKERS: &[&str] = &[

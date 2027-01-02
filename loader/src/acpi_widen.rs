@@ -78,7 +78,7 @@ const MAX_MEMMAP_DESCRIPTORS: usize = 65_536;
 const MAX_SYSTEM_READ_BYTES: usize = 64 * 1024;
 const AP_TIMEOUT_US: usize = 5_000_000;
 
-const ACPI_TABLE_PROTOCOL_GUID: uefi::Guid = uefi::guid!("ffe06bdd-6107-46a6-7bb2-5a9c7ec5275c");
+pub(crate) const ACPI_TABLE_PROTOCOL_GUID: uefi::Guid = uefi::guid!("ffe06bdd-6107-46a6-7bb2-5a9c7ec5275c");
 const MP_SERVICES_GUID: uefi::Guid = uefi::guid!("3fdda605-a76e-4f46-ad29-12f4531b3d08");
 
 // ---------------------------------------------------------------------------
@@ -86,14 +86,14 @@ const MP_SERVICES_GUID: uefi::Guid = uefi::guid!("3fdda605-a76e-4f46-ad29-12f453
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
-struct AcpiTableProto {
-    install: unsafe extern "efiapi" fn(
+pub(crate) struct AcpiTableProto {
+    pub(crate) install: unsafe extern "efiapi" fn(
         *mut AcpiTableProto,
         *const c_void,
         usize,
         *mut usize,
     ) -> Status,
-    uninstall: unsafe extern "efiapi" fn(*mut AcpiTableProto, usize) -> Status,
+    pub(crate) uninstall: unsafe extern "efiapi" fn(*mut AcpiTableProto, usize) -> Status,
 }
 
 type ApProcedure = unsafe extern "efiapi" fn(*mut c_void);
@@ -143,7 +143,7 @@ const _: () = assert!(mem::offset_of!(DxeServices, set_memory_space_attributes) 
 const _: () = assert!(mem::offset_of!(DxeServices, get_memory_space_map) == 72);
 const _: () = assert!(mem::size_of::<DxeServices>() == 80);
 
-fn locate_protocol_raw<T>(guid: &uefi::Guid) -> Option<*mut T> {
+pub(crate) fn locate_protocol_raw<T>(guid: &uefi::Guid) -> Option<*mut T> {
     let st = uefi::table::system_table_raw()?;
     // SAFETY: boot services are live during the loader's pre-handoff run.
     let bt = unsafe { st.as_ref().boot_services };
@@ -555,19 +555,19 @@ fn snapshot_mem_facts() -> Option<MemFacts> {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
-struct TableRef {
-    ptr: *mut u8,
-    len: usize,
-    sig: [u8; 4],
+pub(crate) struct TableRef {
+    pub(crate) ptr: *mut u8,
+    pub(crate) len: usize,
+    pub(crate) sig: [u8; 4],
 }
 
-struct AcpiSet {
-    tables: Vec<TableRef>,
-    dsdt_index: usize,
-    facp: Option<(*const u8, FacpInfo)>,
+pub(crate) struct AcpiSet {
+    pub(crate) tables: Vec<TableRef>,
+    pub(crate) dsdt_index: usize,
+    pub(crate) facp: Option<(*const u8, FacpInfo)>,
 }
 
-fn collect_acpi_set() -> Result<AcpiSet, &'static str> {
+pub(crate) fn collect_acpi_set() -> Result<AcpiSet, &'static str> {
     const MAX_TABLES: usize = wc::MAX_TABLES;
     let rsdp = find_rsdp().ok_or("no RSDP in configuration table")?;
     let mem = AcpiMemMap::snapshot();
@@ -685,17 +685,17 @@ fn collect_acpi_set() -> Result<AcpiSet, &'static str> {
     })
 }
 
-fn table_slice<'a>(t: &TableRef) -> &'a [u8] {
+pub(crate) fn table_slice<'a>(t: &TableRef) -> &'a [u8] {
     // SAFETY: table pointers come from the validated firmware table tree and
     // stay valid during boot services.
     unsafe { core::slice::from_raw_parts(t.ptr as *const u8, t.len) }
 }
 
-fn acpi_set_slices<'a>(set: &'a AcpiSet) -> Vec<&'a [u8]> {
+pub(crate) fn acpi_set_slices<'a>(set: &'a AcpiSet) -> Vec<&'a [u8]> {
     set.tables.iter().map(table_slice).collect()
 }
 
-fn acpi_set_has_exact(set: &AcpiSet, bytes: &[u8]) -> Option<*const u8> {
+pub(crate) fn acpi_set_has_exact(set: &AcpiSet, bytes: &[u8]) -> Option<*const u8> {
     let mut found: Option<*const u8> = None;
     for t in &set.tables {
         if t.len == bytes.len() && table_slice(t) == bytes {

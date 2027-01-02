@@ -103,7 +103,7 @@ impl<'a> ConfigAccess<'a> {
 }
 
 /// Locate and validate an ECAM config block for `pci`'s function.
-fn ecam_probe(pci: &PciIo) -> Result<u64, &'static str> {
+pub(crate) fn ecam_probe(pci: &PciIo) -> Result<u64, &'static str> {
     let Some((seg, bus, dev, fun)) = pci.get_location() else {
         return Err("PciIo location unavailable");
     };

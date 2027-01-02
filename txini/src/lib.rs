@@ -494,6 +494,27 @@ impl Default for AcpiWidenMap {
     }
 }
 
+/// Experimental ACPI S3 wake recovery table (`acpi_wake = off|auto`,
+/// ini-only). `auto` opts in to installing an in-memory SSDT whose `_PS0`
+/// replays this boot's verified Turing ReBAR advertisement/selection pair
+/// through ECAM config space after resume; `off` is the default (no table,
+/// no writes). ReBAR only: it cannot restore V67/PLM/TPC unlock state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpiWake {
+    /// Default: inactive, no wake SSDT is built or installed.
+    Off,
+    /// Explicit opt-in: install one wake SSDT for each verified Turing
+    /// desktop target whose ACPI path and ECAM block pass fail-closed
+    /// validation.
+    Auto,
+}
+
+impl Default for AcpiWake {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
 /// PCI function selector for per-GPU ReBAR entries. Syntax matches
 /// `\tx-select-bdf.txt`: `bb:dd.f` (segment 0) or `dddd:bb:dd.f`, hex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1008,6 +1029,9 @@ pub struct Resolved {
     /// interfaces fail, with full journal/rollback; `off` keeps the existing
     /// fail-closed page-table gate.
     pub acpi_widen_map: AcpiWidenMap,
+    /// Experimental ACPI S3 wake recovery opt-in (`acpi_wake = off|auto`,
+    /// ini-only, default off). See [`AcpiWake`].
+    pub acpi_wake: AcpiWake,
     /// Per-GPU `rebar_place_at = <bdf>=<base>/<len>` entries (same map
     /// grammar as `rebar`). Matched against every enumerated NVIDIA
     /// display adapter, independent of the TX unlock generation family.
@@ -1109,6 +1133,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_place_at" => &[],
         "acpi_widen" => &[],
         "acpi_widen_map" => &[],
+        "acpi_wake" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
@@ -1780,6 +1805,14 @@ pub fn resolve(
                     r.acpi_widen_map = match v {
                         "direct" => AcpiWidenMap::Direct,
                         _ => AcpiWidenMap::Off,
+                    };
+                }
+            }
+            "acpi_wake" => {
+                if let Some(v) = enum_value(e, &["off", "auto"], &mut errs) {
+                    r.acpi_wake = match v {
+                        "auto" => AcpiWake::Auto,
+                        _ => AcpiWake::Off,
                     };
                 }
             }
@@ -3402,6 +3435,16 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         let errs = resolve(&entries("devid_swap = 0x1f07\n"), &mut set, &mut w)
             .expect_err("conflict");
         assert!(errs.iter().any(|e| e.contains("\\tx-devid-swap.txt")));
+    }
+
+    #[test]
+    fn acpi_wake_key_parsing() {
+        assert_eq!(resolve_ok("").acpi_wake, AcpiWake::Off);
+        assert_eq!(resolve_ok("acpi_wake = off").acpi_wake, AcpiWake::Off);
+        assert_eq!(resolve_ok("acpi_wake = auto").acpi_wake, AcpiWake::Auto);
+        assert!(!resolve_err("acpi_wake = on").is_empty());
+        assert!(!resolve_err("acpi_wake =").is_empty());
+        assert!(markers_for("acpi_wake").is_empty());
     }
 
     #[test]

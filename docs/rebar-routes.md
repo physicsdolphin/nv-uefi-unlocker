@@ -190,6 +190,8 @@ Ada 候选。**
   `loader/src/main.rs`、`loader/src/rebar_place.rs`。
 - 2027-01-02 Z170-A + TU106 config 路线 + S4 休眠记录：
   [evidence/tu106-config-route-s4-0102/README.md](evidence/tu106-config-route-s4-0102/README.md)。
+- S3 唤醒恢复表（实验性 `acpi_wake = auto`，只恢复 ReBAR 配置对）：
+  [acpi-wake.md](acpi-wake.md)；
 - 配置键全集：[tx-ini.md](tx-ini.md) / [tx-ini.en.md](tx-ini.en.md)；
   Stage B 算法：[platform-window-preflight.md](platform-window-preflight.md) §8；
   #558 的 SBR 死锁与 config 路线旁证：

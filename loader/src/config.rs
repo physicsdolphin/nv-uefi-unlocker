@@ -572,6 +572,13 @@ pub fn acpi_widen_map() -> txini::AcpiWidenMap {
     ini().map(|r| r.acpi_widen_map).unwrap_or_default()
 }
 
+/// Experimental ACPI S3 wake recovery opt-in (`acpi_wake = off|auto`,
+/// ini-only, tx builds): default `Off` installs no wake table.
+#[cfg(feature = "tx")]
+pub fn acpi_wake() -> txini::AcpiWake {
+    ini().map(|r| r.acpi_wake).unwrap_or_default()
+}
+
 /// The effective WPR-geometry decision, folded with the family: small-WPR
 /// is the TURING DEFAULT since attempt7/8 (2026-11-30 - the Cyridd CPU-RM
 /// placement recipe, docs/turing-cpu-rm-gsp-off-2026-11-30.md; attempt8

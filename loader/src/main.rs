@@ -21,6 +21,10 @@ mod acpi_scan_core;
 #[cfg_attr(not(feature = "tx"), allow(dead_code))]
 mod acpi_auto_core;
 #[cfg(feature = "tx")]
+mod acpi_wake;
+#[cfg(feature = "tx")]
+mod acpi_wake_core;
+#[cfg(feature = "tx")]
 mod acpi_widen;
 #[cfg(feature = "tx")]
 mod acpi_widen_core;
@@ -462,6 +466,10 @@ fn main() -> Status {
             }
         };
         acpi_patch::run_if_descriptor(&gpus, acpi_write_blocked);
+        #[cfg(feature = "tx")]
+        if config::acpi_wake() == txini::AcpiWake::Auto {
+            crate::acpi_wake::run_if_armed(acpi_write_blocked);
+        }
     }
 
     // Phase: EBS-WATCH (soft-lock family cross-review 2026-11-22, issues
@@ -1654,6 +1662,17 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                                         info!("REBAR: native-GOP recovery failed ({e}) - chaining dark (Windows driver will re-enable the display)");
                                     }
                                 }
+                                #[cfg(feature = "tx")]
+                                {
+                                    let effective_route = route_used.unwrap_or(rebar_route);
+                                    crate::acpi_wake::record_verified(
+                                        g,
+                                        asset_family(g.device_id),
+                                        rebar_idx,
+                                        rebar_adv,
+                                        effective_route,
+                                    );
+                                }
                             }
                         }
                         Err(e) => {
@@ -2090,6 +2109,10 @@ so no transaction was attempted and nothing was written"
     match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master, rebar_gop_seen, rebar_initial_attrs, rebar_verified_pair, post_unlock_rebar) {
         Ok(()) => {
             info!("SELECTOR RESULT: transaction complete");
+            #[cfg(feature = "tx")]
+            if let Some((s, a, r)) = rebar_verified_pair {
+                crate::acpi_wake::record_verified(g, asset_family(g.device_id), s, a, r);
+            }
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }
