@@ -5098,24 +5098,80 @@ pub fn pmu_devinit_execute(
 
 // --- 主入口 ------------------------------------------------------------------
 
-/// Read the 256 KiB VBIOS PROM window. Only badf* decode poison aborts:
-/// erased/unused flash words are legitimately 0xffffffff inside a real
-/// VBIOS (GP102 86.02.39.00.01 has 5685 of them, first at 0x4ab4). A dead
-/// BAR0 is caught by the caller's 55 AA / PCIR header check (or an all-ones
-/// window).
-fn read_prom(win: &Bar0Window) -> Result<Vec<u8>, String> {
+const PROM_POISON_RUN_LIMIT: usize = 4;
+
+/// Read the 256 KiB VBIOS PROM window via `rd`.
+///
+/// Erased/unused flash words are legitimately 0xffffffff inside a real VBIOS
+/// (GP102 86.02.39.00.01 has 5685 of them, first at 0x4ab4). High-entropy EFI
+/// GOP and signed Falcon microcode sections can also contain isolated
+/// 0xBADFxxxx data words (#703: GP104 86.04.26.00.A3 has 0xbadf30b8 at
+/// 0x0031bd30). Reject poison at PROM_BASE, unstable/transient re-reads, any
+/// PMC_BOOT_0 liveness change, and sustained identical 0xBADFxxxx runs (>= 4
+/// consecutive dwords); dead all-ones windows are caught below and by the
+/// caller's 55 AA / PCIR header check.
+fn read_prom_with<F: FnMut(u32) -> u32>(mut rd: F) -> Result<Vec<u8>, String> {
+    let boot0_before = rd(0x0000_0000);
+    if boot0_before == 0
+        || boot0_before == 0xFFFF_FFFF
+        || (boot0_before & 0xFFFF_0000) == 0xBADF_0000
+    {
+        return Err(format!(
+            "PMC_BOOT_0 unreadable before PROM read ({boot0_before:#010x})"
+        ));
+    }
     let mut rom = Vec::with_capacity(PROM_LEN as usize);
+    let mut badf_run_val: Option<u32> = None;
+    let mut badf_run_len: usize = 0;
     for off in (PROM_BASE..PROM_BASE + PROM_LEN).step_by(4) {
-        let v = win.read32(off);
+        let v = rd(off);
         if (v & 0xFFFF_0000) == 0xBADF_0000 {
-            return Err(format!("PROM read poison at {off:#010x} ({v:#010x})"));
+            if off == PROM_BASE {
+                return Err(format!("PROM header read poison at {off:#010x} ({v:#010x})"));
+            }
+            let v2 = rd(off);
+            if v2 != v {
+                return Err(format!(
+                    "PROM read unstable/transient at {off:#010x} ({v:#010x} -> {v2:#010x})"
+                ));
+            }
+            let boot0_now = rd(0x0000_0000);
+            if boot0_now != boot0_before {
+                return Err(format!(
+                    "PROM read poison at {off:#010x} ({v:#010x}); PMC_BOOT_0 changed {boot0_before:#010x} -> {boot0_now:#010x}"
+                ));
+            }
+            if badf_run_val == Some(v) {
+                badf_run_len += 1;
+            } else {
+                badf_run_val = Some(v);
+                badf_run_len = 1;
+            }
+            if badf_run_len >= PROM_POISON_RUN_LIMIT {
+                return Err(format!(
+                    "PROM read poison run ({badf_run_len}x {v:#010x}) at {off:#010x}"
+                ));
+            }
+        } else {
+            badf_run_val = None;
+            badf_run_len = 0;
         }
         rom.extend_from_slice(&v.to_le_bytes());
+    }
+    let boot0_after = rd(0x0000_0000);
+    if boot0_after != boot0_before {
+        return Err(format!(
+            "PMC_BOOT_0 changed during PROM read ({boot0_before:#010x} -> {boot0_after:#010x})"
+        ));
     }
     if rom.iter().all(|&b| b == 0xFF) {
         return Err("PROM window reads all-ones (no ROM response)".into());
     }
     Ok(rom)
+}
+
+fn read_prom(win: &Bar0Window) -> Result<Vec<u8>, String> {
+    read_prom_with(|off| win.read32(off))
 }
 
 pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
@@ -9618,5 +9674,100 @@ mod win_tests {
         assert!(decode_rom_override_backup(b"NOPE").is_err());
         let empty = encode_rom_override_backup(&[]);
         assert_eq!(decode_rom_override_backup(&empty).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn read_prom_allows_isolated_badf_rom_word_and_rejects_poison() {
+        let base_rom = |word_at: Option<(usize, u32)>, run: usize| -> Vec<u8> {
+            let mut img = vec![0u8; PROM_LEN as usize];
+            img[0] = 0x55;
+            img[1] = 0xAA;
+            if let Some((rel, val)) = word_at {
+                for i in 0..run {
+                    let o = rel + i * 4;
+                    img[o..o + 4].copy_from_slice(&val.to_le_bytes());
+                }
+            }
+            img
+        };
+
+        // Case 1 (#703): isolated 0xbadf30b8 at 0x0031bd30 (+0x1bd30) with live PMC_BOOT_0.
+        let img1 = base_rom(Some((0x1bd30, 0xbadf_30b8)), 1);
+        let got = read_prom_with(|off| {
+            if off == 0 {
+                0x1340_00a1
+            } else {
+                let o = (off - PROM_BASE) as usize;
+                u32::from_le_bytes(img1[o..o + 4].try_into().unwrap())
+            }
+        })
+        .expect("isolated 0xbadf data word must succeed");
+        assert_eq!(got, img1);
+
+        // Case 2: poison at PROM_BASE must fail.
+        let img2 = base_rom(Some((0, 0xbadf_5040)), 1);
+        let err2 = read_prom_with(|off| {
+            if off == 0 {
+                0x1340_00a1
+            } else {
+                let o = (off - PROM_BASE) as usize;
+                u32::from_le_bytes(img2[o..o + 4].try_into().unwrap())
+            }
+        })
+        .unwrap_err();
+        assert!(err2.contains("header read poison"), "{err2}");
+
+        // Case 3: transient re-read mismatch must fail.
+        let mut seen_transient = false;
+        let err3 = read_prom_with(|off| {
+            if off == 0 {
+                0x1340_00a1
+            } else if off == 0x0031_bd30 {
+                if !seen_transient {
+                    seen_transient = true;
+                    0xbadf_1300
+                } else {
+                    0x1234_5678
+                }
+            } else {
+                0
+            }
+        })
+        .unwrap_err();
+        assert!(err3.contains("unstable/transient"), "{err3}");
+
+        // Case 4: sustained 4-word identical poison run must fail.
+        let img4 = base_rom(Some((0x1bd30, 0xbadf_30b8)), 4);
+        let err4 = read_prom_with(|off| {
+            if off == 0 {
+                0x1340_00a1
+            } else {
+                let o = (off - PROM_BASE) as usize;
+                u32::from_le_bytes(img4[o..o + 4].try_into().unwrap())
+            }
+        })
+        .unwrap_err();
+        assert!(err4.contains("poison run"), "{err4}");
+
+        // Case 5: PMC_BOOT_0 flips dead when badf word is hit -> must fail.
+        let img5 = base_rom(Some((0x1bd30, 0xbadf_30b8)), 1);
+        let mut hit_badf = false;
+        let err5 = read_prom_with(|off| {
+            if off == 0 {
+                if hit_badf {
+                    0xFFFF_FFFF
+                } else {
+                    0x1340_00a1
+                }
+            } else {
+                if off == 0x0031_bd30 {
+                    hit_badf = true;
+                }
+                let o = (off - PROM_BASE) as usize;
+                u32::from_le_bytes(img5[o..o + 4].try_into().unwrap())
+            }
+        })
+        .unwrap_err();
+        assert!(err5.contains("PMC_BOOT_0 changed"), "{err5}");
     }
 }
