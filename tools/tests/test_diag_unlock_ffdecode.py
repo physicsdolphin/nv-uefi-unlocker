@@ -160,5 +160,90 @@ class Ga100ArchiveTests(unittest.TestCase):
         self.assertEqual(self.mod._chain_field(ov, 1, 251, 24)[0], 0x03803F)
 
 
+class Ga106TriangulationTests(unittest.TestCase):
+    """Clean-room three-card GA106 FF-bitmap triangulation (2520 / 2504 / 2507).
+
+    Pins the seven bit offsets confirmed against live 0x82xxxx shadow registers
+    across RTX 3060 Laptop (10de:2520, full die), archived RTX 3060 12 GB
+    (10de:2504, docs/evidence/ga106-2504/), and RTX 3050 8 GB (10de:2507, #685).
+    Only SKU-level floorsweep (chain 1) and PCI device-id (chain 2 idx 0x2e..31)
+    records are included — no per-card PDI/ECID rows.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+
+    @staticmethod
+    def _extract(bm, start, width):
+        val = 0
+        for i in range(width):
+            idx = start + i
+            if idx < len(bm.bits) and bm.bits[idx]:
+                val |= 1 << i
+        return val
+
+    def _bitmap_from_chunks(self, chain, chunks):
+        # Encode each 11-bit chunk into a GA10x FF overlay entry (data = chunk << 3).
+        ov = {(chain, idx): (ch11 << 3, 0x0EF + n)
+              for n, (idx, ch11) in enumerate(sorted(chunks.items()))}
+        bm, skipped = self.mod._ff_bitmap(ov, self.mod.DATA_11BIT_MASK)
+        self.assertEqual(skipped, 0)
+        return bm[chain]
+
+    def test_ga106_chain2_devida_and_devidb_offsets(self):
+        # Chain 2 idx 0x2e..0x31 across 2520 / 2504 / 2507:
+        # DEVIDA sits at bit 508 (0x8204d8), DEVIDB immediately at bit 524 (0x82056c).
+        cards = [
+            (0x2520, 0x2560, {0x2E: 0x480, 0x2F: 0x012, 0x30: 0x256, 0x31: 0x580}),
+            (0x2504, 0x2544, {0x2E: 0x410, 0x2F: 0x212, 0x30: 0x254, 0x31: 0x580}),
+            (0x2507, 0x2547, {0x2E: 0x41C, 0x2F: 0x392, 0x30: 0x254, 0x31: 0x580}),
+        ]
+        for devida, devidb, chunks in cards:
+            bm = self._bitmap_from_chunks(2, chunks)
+            self.assertIn(508, bm.find16(devida))
+            self.assertIn(524, bm.find16(devidb))
+            self.assertEqual(self._extract(bm, 508, 16), devida)
+            self.assertEqual(self._extract(bm, 524, 16), devidb)
+
+    def test_ga106_chain1_tpc_pes_and_l2_slice_fields(self):
+        # Chain 1 chunks across the three GA106 SKUs:
+        #   OPT_TPC_GPC0_DISABLE    (0x820760): bits 103..107 (w=5)
+        #   OPT_PES_GPC0_DISABLE    (0x820690): bits 145..147 (w=3)
+        #   OPT_ROP_L2_DISABLE_FBP0 (0x821200): bits 226..233 (w=8)
+        #   OPT_ROP_L2_DISABLE_FBP1 (0x821204): bits 234..241 (w=8)
+        #   OPT_ROP_L2_DISABLE_FBP2 (0x821208): bits 242..249 (w=8)
+        cards = [
+            (
+                "2520",
+                {0x06: 0x002, 0x19: 0x040},
+                (0x00, 0x0, 0x00, 0x00, 0x00),
+            ),
+            (
+                "2504",
+                {0x06: 0x002, 0x09: 0x080, 0x14: 0x040, 0x15: 0x214,
+                 0x16: 0x024, 0x19: 0x040},
+                (0x08, 0x0, 0x81, 0x42, 0x24),
+            ),
+            (
+                "2507",
+                {0x04: 0x108, 0x06: 0x002, 0x09: 0x1F0, 0x0D: 0x01C,
+                 0x0F: 0x006, 0x13: 0x181, 0x14: 0x040, 0x15: 0x7FC,
+                 0x16: 0x042, 0x19: 0x040},
+                (0x1F, 0x7, 0x81, 0xFF, 0x42),
+            ),
+        ]
+        for label, chunks, expected in cards:
+            bm = self._bitmap_from_chunks(1, chunks)
+            actual = (
+                self._extract(bm, 103, 5),
+                self._extract(bm, 145, 3),
+                self._extract(bm, 226, 8),
+                self._extract(bm, 234, 8),
+                self._extract(bm, 242, 8),
+            )
+            self.assertEqual(actual, expected, f"GA106 {label} mismatch")
+
+
 if __name__ == "__main__":
     unittest.main()
