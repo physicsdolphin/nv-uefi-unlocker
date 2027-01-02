@@ -141,6 +141,37 @@ booter 自己的指令（ROP 只是重排调用序）。
 - 判据：GA10x = wait-PLM flip；Ada = marker/HALT/读回三件套；Turing = PLM-flip+
   SS 读回（**relock 尾见 §3.7**）。
 
+### 2.1b Ampere/Ada 默认六写门的 Turing 对照（2027-01-02 调查，只读）
+
+目标：为 Ampere/Ada 默认六写（FEAT_PLM `0x823804` / XVE_PLM `0x88ff4` /
+RECONFIG_PLM `0x8200d8` / FEAT_PLM_0 `0x823800`）找 Turing 的对应门。结论：
+Turing **没有** `0x8238xx` FEAT 簇、**没有** `0x88ff4` XVE_PLM、也**没有**
+`0x820xxx` RECONF/OVR 平面；对应功能分散在 Turing 自己的三组地址：
+
+- **FEAT / ECC**：Turing FECS FEATURE 块在 `0x4096xx`，单一 PLM
+  `0x409650`（`FEATURE_OVERRIDE_ECC 0x409658`、`FEATURE_READOUT 0x409660`
+  bit16 ECC_DRAM、SS0 `0x409664`、READOUT_1 `0x409668`、SS1 `0x40966c`；
+  Quadro 覆写 `0x409654` 共用此门）。没有独立 ECC PLM/FEAT_PLM_0；开
+  `0x409650` 同时覆盖 FEAT/ECC/Quadro。TU106 上 `0x823800..0x82382f` 冷态
+  全 `0xbadf5040` 的一手负控见 [community-reports](community-reports.md) #123。
+- **XVE**：`0x88ff4` 在 TU106/TU102 读回 `0xbadf5040`（不存在）；Turing
+  XVE 门是 `XVE_B_PLM 0x88ab4`（stock `0xffffff8f`，TU11x 标准金标与
+  TU10x all-gates 均开）。Ampere/Ada 的 XVE_D0/D4/D8/C
+  `0x88fe8/8fec/8ff0/8ff8` 在 Turing 同样 `0xbadf5040`；Turing ReBAR 走
+  `0x88610/0x88bc0` 或 config 路线，不需要 `0x88ff4`。
+- **RECONF / 熔丝影子**：Turing 无 RECONF/OVR 平面（[ssdiag README](../tools/ssdiag/README.md)）；
+  Ampere/Ada 的 `0x820xxx` 熔丝/PML 带在 Turing 落在 `0x021xxx` 带
+  （`0x8200d8 − 0x7ff000 = 0x0210d8` 恰在实测 PLM 带内）。Turing 等效功能门是
+  `FLOORSWEEP_PLM 0x0210dc` 与 `DEBUGCTRL_PLM 0x0210e0`（GPC/TPC 影子
+  OPT `0x021760+4g`、CTRL `0x021838+4g`、STATUS `0x021c38+4g`）。`0x0210d8`
+  是带内一个未命名 PLM（stock `0xffffff8f`，probe v3 已可开），但角色未证；
+  带内其余 PLM 见 [cmp-fuse-shadow §14.6](cmp-fuse-shadow.md)。
+- **可操作门集**：Turing 侧对应 `0x409650`（FEAT/ECC/Quadro）、`0x88ab4`
+  （XVE_B）、`0x210dc`/`0x210e0`（FLOORSWEEP/DEBUGCTRL）；不存在与
+  `0x823800`/`0x88ff4`/`0x8200d8` 一一对应的地址，`0x210d8` 角色待实机
+  功能读回验证。以上为寄存器图、既有读回记录与参考仓交叉核对，未做 Turing
+  ECC 新写操作。
+
 ### 2.2 AD102 BAR1 size 门（2^n，构造已工具化）
 
 - 寄存器与构造（[gpu-unlock-bar1](https://github.com/84634E1A607A/gpu-unlock-4090-48g-64g-bar1) 的 `docs/bar1-64g-report.md`
