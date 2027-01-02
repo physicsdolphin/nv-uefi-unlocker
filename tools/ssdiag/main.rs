@@ -21714,7 +21714,7 @@ mod tests {
         let (_, base, _) = PASCAL_ARRAYS
             .iter()
             .copied()
-            .find(|(name, _, _)| name == "STATUS_OPT_ROP_L2_FBP")
+            .find(|(name, _, _)| *name == "STATUS_OPT_ROP_L2_FBP")
             .unwrap();
         assert_eq!(base + 4 * 7, 0x0002_1D8C);
     }
