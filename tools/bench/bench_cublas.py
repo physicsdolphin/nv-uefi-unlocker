@@ -19,15 +19,17 @@ Measures five 4096^3 (configurable) GEMM modes per selected GPU:
   4. fp32_control : FP32 SIMT control               (unthrottled -> ~1.00x before/after)
   5. fp16_fp16acc : FP16 inputs, FP16 accumulation  (unthrottled -> ~1.00x before/after)
 
-Every precision verifies mathematical correctness on the output matrix (C[0] vs exact
-analytical value using power-of-2 constant inputs) and samples SM clock, power draw,
-and GPU temperature from nvidia-smi during the measurement window.
+Every precision runs an analytical sanity check on the output matrix (C[0] vs the
+exact power-of-2 reference n*(1/64)^2, pass threshold rel_err < 2%) and samples SM
+clock, power draw, and GPU temperature from nvidia-smi during the measurement window.
 
 Usage:
   python bench_cublas.py --tag stock --out bench_stock.json
   python bench_cublas.py --tag unlocked --out bench_unlocked.json
   python bench_cublas.py --compare bench_stock.json bench_unlocked.json
+  python bench_cublas.py --gpu 0 --n 4096 --iters 80
   python bench_cublas.py --gpu 10de:2507 --n 4096 --iters 80
+  python bench_cublas.py --gpu 04:00.0 --n 4096 --iters 80
 
 SPDX-License-Identifier: GPL-2.0-only
 """
@@ -37,12 +39,17 @@ import glob
 import json
 import os
 import platform
+import re
 import statistics
 import struct
 import subprocess
 import sys
 import threading
 import time
+
+# Keep Windows os.add_dll_directory() handles alive for the process lifetime
+# so GC never unregisters the CUDA DLL search directory.
+_DLL_DIR_HANDLES = []
 
 # CUDA data types (library_types.h)
 CUDA_R_32F = 0
@@ -106,16 +113,29 @@ def candidate_cuda_dirs(explicit_dir: str = ""):
             "/opt/cuda/lib64",
         ):
             dirs.append(d)
+        for pat in (
+            "/usr/local/cuda-13.*/lib64",
+            "/usr/local/cuda-12.*/lib64",
+        ):
+            dirs.extend(sorted(glob.glob(pat), reverse=True))
+        # Python site-packages (torch/lib, nvidia/cublas/lib, nvidia/cuda_runtime/lib)
+        for base in dict.fromkeys(sys.path):
+            if base and os.path.isdir(base):
+                dirs.append(os.path.join(base, "torch", "lib"))
+                dirs.append(os.path.join(base, "nvidia", "cublas", "lib"))
+                dirs.append(os.path.join(base, "nvidia", "cuda_runtime", "lib"))
         for p in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep):
             if p and os.path.isdir(p):
                 dirs.append(p)
 
-    # Deduplicate preserving order
+    # Deduplicate preserving order (realpath collapses symlinks consistently with Path.resolve())
     seen = set()
     uniq = []
     for d in dirs:
-        norm = os.path.normcase(os.path.abspath(d))
-        if norm not in seen and os.path.isdir(d):
+        if not os.path.isdir(d):
+            continue
+        norm = os.path.normcase(os.path.realpath(d))
+        if norm not in seen:
             seen.add(norm)
             uniq.append(d)
     return uniq
@@ -140,7 +160,7 @@ def load_cuda_libs(explicit_dir: str = ""):
                 break
         if rt_path and blas_path:
             if is_win and hasattr(os, "add_dll_directory"):
-                os.add_dll_directory(chosen_dir)
+                _DLL_DIR_HANDLES.append(os.add_dll_directory(chosen_dir))
             cudart = ctypes.CDLL(rt_path)
             cublas = ctypes.CDLL(blas_path)
             return cudart, cublas, chosen_dir, ver
@@ -288,7 +308,86 @@ def configure_signatures(cudart, cublas):
     cudart.cudaDeviceSynchronize.restype = ctypes.c_int
 
 
+_PCI_ID_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
+_BDF_RE = re.compile(r"^(?:([0-9a-f]{1,8}):)?([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])$")
+
+
+def normalize_bdf(bdf: str) -> str:
+    """Normalize PCI BDF strings such as 00000000:04:00.0 or 04:00.0.
+
+    Returns 'dddd:bb:dd.f' (4-hex domain, lower-case) when domain is present,
+    'bb:dd.f' when domain is omitted, or '' for empty/unparseable input.
+    """
+    s = (bdf or "").strip().lower()
+    m = _BDF_RE.match(s)
+    if not m:
+        return ""
+    dom, bus, dev, fn = m.groups()
+    if dom is None:
+        return f"{bus}:{dev}.{fn}"
+    return f"{int(dom, 16):04x}:{bus}:{dev}.{fn}"
+
+
+def match_smi_by_bus(bus_id: str, smi_by_bus: dict):
+    """Match a CUDA PCI bus ID against an nvidia-smi dict keyed by bus_id.
+
+    Returns None when bus_id is empty or unparseable instead of matching
+    arbitrary entries via endswith('').
+    """
+    norm_bus = normalize_bdf(bus_id)
+    if not norm_bus:
+        return None
+    for k, v in smi_by_bus.items():
+        norm_k = normalize_bdf(k)
+        if not norm_k:
+            continue
+        if norm_k == norm_bus or norm_k.endswith(":" + norm_bus) or norm_bus.endswith(":" + norm_k):
+            return v
+    return None
+
+
+def select_gpus(discovered, selector: str):
+    """Filter discovered (cuda_dev, info) tuples by --gpu selector.
+
+    Matching rules:
+      - 'all'                        : all discovered GPUs
+      - pure integer (e.g. '0', '1') : exact CUDA device index (int(sel) == dev)
+      - PCI ID (e.g. '10de:2507')    : exact vendor:device match
+      - PCI BDF ('04:00.0' or full)  : exact normalized BDF or ':bb:dd.f' suffix match
+      - anything else                : case-insensitive substring match on GPU name only
+    """
+    sel = (selector or "").strip().lower()
+    if not sel or sel == "all":
+        return list(discovered)
+    if sel.isdigit():
+        wanted = int(sel)
+        return [(dev, info) for dev, info in discovered if dev == wanted]
+    if _PCI_ID_RE.match(sel):
+        return [(dev, info) for dev, info in discovered if info.get("pci_id", "").lower() == sel]
+    norm_sel_bdf = normalize_bdf(sel)
+    if norm_sel_bdf:
+        out = []
+        for dev, info in discovered:
+            norm_info = normalize_bdf(info.get("bus_id", ""))
+            if not norm_info:
+                continue
+            if norm_info == norm_sel_bdf or norm_info.endswith(":" + norm_sel_bdf):
+                out.append((dev, info))
+        return out
+    return [(dev, info) for dev, info in discovered if sel in info.get("name", "").lower()]
+
+
+def validate_bench_params(n: int, iters: int, warmup: int):
+    if n < 1:
+        raise ValueError(f"--n must be >= 1 (got {n})")
+    if iters < 1:
+        raise ValueError(f"--iters must be >= 1 (got {iters})")
+    if warmup < 0:
+        raise ValueError(f"--warmup must be >= 0 (got {warmup})")
+
+
 def bench_gpu(cudart, cublas, cuda_dev: int, smi_info: dict, n: int, iters: int, warmup: int):
+    validate_bench_params(n, iters, warmup)
     rc = cudart.cudaSetDevice(cuda_dev)
     if rc != 0:
         raise RuntimeError(f"cudaSetDevice({cuda_dev}) failed: rc={rc}")
@@ -436,13 +535,14 @@ def bench_gpu(cudart, cublas, cuda_dev: int, smi_info: dict, n: int, iters: int,
     }
 
 
-def compare_reports(before_path: str, after_path: str):
+def compare_reports(before_path: str, after_path: str) -> bool:
     with open(before_path, encoding="utf-8") as fb:
         b = json.load(fb)
     with open(after_path, encoding="utf-8") as fa:
         a = json.load(fa)
     print(f"COMPARE: {b.get('tag', before_path)} -> {a.get('tag', after_path)} (N={a.get('n')}, iters={a.get('iters')})")
     b_by_bus = {g["bus_id"]: g for g in b.get("gpus", [])}
+    all_ok = True
     for ag in a.get("gpus", []):
         bg = b_by_bus.get(ag["bus_id"])
         if not bg:
@@ -454,7 +554,16 @@ def compare_reports(before_path: str, after_path: str):
         print("  " + "-" * 59)
         for ar in ag.get("results", []):
             br = b_res.get(ar["precision"])
-            if not br or not br["tflops"]:
+            if not br or not br.get("tflops"):
+                continue
+            b_ok = br.get("ok", True)
+            a_ok = ar.get("ok", True)
+            if not (b_ok and a_ok):
+                all_ok = False
+                print(
+                    f"  {ar['precision']:14s} | {br['tflops']:7.2f} TF | {ar['tflops']:7.2f} TF | "
+                    f"INVALID (ok: {b_ok}->{a_ok})"
+                )
                 continue
             ratio = ar["tflops"] / br["tflops"]
             pct = (ratio - 1.0) * 100.0
@@ -462,6 +571,9 @@ def compare_reports(before_path: str, after_path: str):
                 f"  {ar['precision']:14s} | {br['tflops']:7.2f} TF | {ar['tflops']:7.2f} TF | "
                 f"{ratio:5.2f}x ({pct:+5.1f}%)"
             )
+    if not all_ok:
+        print("\nWARNING: one or more compared entries failed the C[0] analytical sanity check (ok=False).")
+    return all_ok
 
 
 def main():
@@ -469,10 +581,14 @@ def main():
         description="Zero-dependency cuBLAS GEMM benchmark for verifying NVIDIA Tensor Core rate unlocks."
     )
     ap.add_argument("--tag", default="unlabeled", help="Label stored in output JSON (e.g. stock, unlocked)")
-    ap.add_argument("--n", type=int, default=4096, help="Square matrix dimension N for N^3 GEMM (default: 4096)")
-    ap.add_argument("--iters", type=int, default=80, help="Measured GEMM iterations per precision (default: 80)")
-    ap.add_argument("--warmup", type=int, default=15, help="Warmup iterations per precision (default: 15)")
-    ap.add_argument("--gpu", default="all", help="GPU selector: 'all', CUDA index (e.g. 0), PCI ID (10de:2507), or bus/name substring")
+    ap.add_argument("--n", type=int, default=4096, help="Square matrix dimension N for N^3 GEMM (default: 4096, >= 1)")
+    ap.add_argument("--iters", type=int, default=80, help="Measured GEMM iterations per precision (default: 80, >= 1)")
+    ap.add_argument("--warmup", type=int, default=15, help="Warmup iterations per precision (default: 15, >= 0)")
+    ap.add_argument(
+        "--gpu",
+        default="all",
+        help="GPU selector: 'all', exact CUDA index (e.g. 0), exact PCI ID (10de:2507), BDF (04:00.0 or 0000:04:00.0), or GPU name substring",
+    )
     ap.add_argument("--cuda-dir", default="", help="Directory containing cudart64_12/13 + cublas64_12/13 (or .so on Linux)")
     ap.add_argument("--out", default="", help="Write JSON results to this file")
     ap.add_argument("--compare", nargs=2, metavar=("BEFORE_JSON", "AFTER_JSON"), help="Print A/B table comparing two JSON files and exit")
@@ -480,8 +596,14 @@ def main():
     args = ap.parse_args()
 
     if args.compare:
-        compare_reports(args.compare[0], args.compare[1])
+        if not compare_reports(args.compare[0], args.compare[1]):
+            sys.exit(1)
         return
+
+    try:
+        validate_bench_params(args.n, args.iters, args.warmup)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     cudart, cublas, lib_dir, cuda_ver = load_cuda_libs(args.cuda_dir)
     configure_signatures(cudart, cublas)
@@ -497,13 +619,9 @@ def main():
     discovered = []
     for dev in range(count.value):
         bus_buf = ctypes.create_string_buffer(64)
-        cudart.cudaDeviceGetPCIBusId(bus_buf, 64, dev)
-        bus = bus_buf.value.decode("ascii").upper()
-        smi_match = None
-        for k, v in smi_by_bus.items():
-            if k.endswith(bus) or bus.endswith(k):
-                smi_match = v
-                break
+        bus_rc = cudart.cudaDeviceGetPCIBusId(bus_buf, 64, dev)
+        bus = bus_buf.value.decode("ascii", errors="ignore").strip().upper() if bus_rc == 0 else ""
+        smi_match = match_smi_by_bus(bus, smi_by_bus) if bus else None
         if not smi_match:
             smi_match = {"smi_index": -1, "name": f"CUDA GPU {dev}", "bus_id": bus, "device_id": "?", "pci_id": "?", "driver": ""}
         discovered.append((dev, smi_match))
@@ -515,11 +633,7 @@ def main():
             print(f"  cuda:{dev} | {info['name']} | {info['pci_id']} | {info['bus_id']} | CC {cc_maj}.{cc_min}")
         return
 
-    sel = args.gpu.strip().lower()
-    targets = []
-    for dev, info in discovered:
-        if sel == "all" or sel == str(dev) or sel in info["pci_id"].lower() or sel in info["bus_id"].lower() or sel in info["name"].lower():
-            targets.append((dev, info))
+    targets = select_gpus(discovered, args.gpu)
 
     if not targets:
         raise RuntimeError(f"No GPU matched --gpu {args.gpu!r}. Run --list-gpus to see available cards.")
