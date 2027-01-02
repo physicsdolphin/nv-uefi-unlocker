@@ -217,23 +217,16 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
         let mut off = 0x10u32;
         let mut i = 0u8;
         while i < 6 && off <= 0x24 {
-            let mut advance = 4u32;
-            if let Some((res_type, base, len, gran)) = pci.get_bar_attributes(i) {
-                if gran == 64 {
-                    advance = 8;
-                }
+            let bk = pci.get_bar_attributes(i);
+            let live = pci.config_read_u32(off);
+            let step = crate::platform_bar_core::classify_bar_slot(bk, live);
+            if let Some((res_type, base, len, _gran)) = bk {
                 if res_type == 0 && base != 0 && len != 0 {
                     if let Some(w) = Window::from_start_len(base, len) {
                         // Soft sanity: the live register at the derived
                         // offset must at least carry the right BAR class
                         // bits (SBR zeroes the base but keeps type bits).
-                        let live = pci.config_read_u32(off);
-                        let type_ok = if gran == 64 {
-                            live & 1 == 0 && (live >> 1) & 3 == 2
-                        } else {
-                            live & 1 == 0
-                        };
-                        if !type_ok {
+                        if !step.type_ok {
                             bar_map_trusted = false;
                             info!(
                                 "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> off \
@@ -266,7 +259,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                                     dev,
                                     fun,
                                     off,
-                                    if gran == 64 { "64" } else { "32" }
+                                    if step.is_64 { "64" } else { "32" }
                                 );
                             }
                             bars.push(BarEntry {
@@ -276,14 +269,14 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                                 fun,
                                 handle: *handle,
                                 off_lo: off,
-                                g64: gran == 64,
+                                g64: step.is_64,
                                 win: w,
                             });
                         }
                     }
                 }
             }
-            off += advance;
+            off += step.advance;
             i += 1;
         }
     }

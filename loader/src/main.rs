@@ -42,6 +42,8 @@ mod pci_cap_core;
 #[cfg(feature = "diag")]
 mod platform;
 #[cfg(feature = "diag")]
+mod platform_bar_core;
+#[cfg(feature = "diag")]
 mod rebar_place;
 #[cfg(feature = "diag")]
 mod config_access;
