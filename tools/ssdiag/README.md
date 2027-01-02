@@ -698,6 +698,38 @@ rerun the pre-driver EFI stage every boot. BAR0/PLM gate read-back is skipped
 on this path deliberately (no pmxdrv load). Only `--select` may accompany
 `--cmp40hx-gen3`; other action flags are refused up front.
 
+## Terminal on the target GPU (Pascal unlock / OVR race)
+
+Before `--pascal-unlock` (non-dry-run), `--pascal-reset-default`, and
+`--ovr-race` enter their unlock write phase, ssdiag checks whether its terminal
+host (`WindowsTerminal.exe`, `conhost.exe`, or another ancestor window host)
+appears to render on the target GPU. If so, it warns that the unlock may
+complete while the terminal window disappears or freezes. When a distinct
+other display adapter exists and Windows is 11 22H2+ (build 22621+), it offers
+to temporarily bind the terminal executable to that other GPU through the
+Windows Graphics Settings per-app preference:
+
+```text
+HKCU\Software\Microsoft\DirectX\UserGpuPreferences
+  <full terminal exe path> = SpecificAdapter=<VEN>&<DEV>&<SUBSYS>;GpuPreference=1073741824;
+```
+
+`SpecificAdapter` is the `VendorId&DeviceId&SubSysId` form used by Windows 11
+Settings, not a UUID or LUID; unrelated preference tokens (for example
+`AutoHDREnable`) are preserved. Windows applies the preference only when the
+terminal process starts, so answering `y` writes and read-back-verifies the
+new value, backs up the original to
+`%TEMP%\ssdiag-terminal-gpu-restore.txt`, prints the rerun instruction, and
+**exits with code 2 before any OVR/Pascal unlock writes**. Close and reopen the
+terminal, then rerun the same command; the new terminal should start on the
+other GPU. That rerun reloads the backup file and restores the original
+registry value automatically when it exits (or via its panic/console cleanup
+hooks). If the user declines, or no other GPU/interactive console/build 22621+
+is available, ssdiag leaves the registry unchanged and continues with the
+window-risk warning. Binding rendering to another GPU does not help if the
+physical monitor showing the window is itself driven by the target GPU: a
+reset/disable of that GPU may still blank that monitor.
+
 ## Pascal volatile TPC unlock (`--pascal-unlock`, PR #653/#665/#630/#674)
 
 `--pascal-unlock` is a standalone WRITE MODE for the allowlisted Pascal

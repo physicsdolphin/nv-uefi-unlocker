@@ -499,6 +499,7 @@ mod cmp_gen3;
 mod rm_pcie;
 mod ampere_ecc;
 mod pascal_unlock;
+mod terminal_gpu;
 
 // ---------------------------------------------------------------- embedded driver
 
@@ -732,6 +733,16 @@ mod reg {
             out: *mut isize,
         ) -> i32;
         pub fn RegDeleteTreeW(hkey: isize, subkey: *const u16) -> i32;
+        pub fn RegQueryValueExW(
+            hkey: isize,
+            name: *const u16,
+            reserved: *mut u32,
+            typ: *mut u32,
+            data: *mut u8,
+            cb: *mut u32,
+        ) -> i32;
+        pub fn RegDeleteValueW(hkey: isize, name: *const u16) -> i32;
+        pub fn RegFlushKey(hkey: isize) -> i32;
         pub fn RegCloseKey(hkey: isize) -> i32;
     }
 }
@@ -4350,6 +4361,10 @@ fn cleanup_driver() {
     // --pause-ace: normally restored by the guard right after StartService;
     // this retries any service whose restore failed or was interrupted.
     restore_ace_services();
+    // Restore any temporary Windows Graphics per-app GPU preference written
+    // for the terminal-on-target-GPU warning (also reached from panic/console
+    // cleanup hooks).
+    crate::terminal_gpu::restore_terminal_gpu_preference();
 }
 
 #[cfg(not(feature = "throttlestop"))]
@@ -13839,6 +13854,7 @@ fn main() {
         println!("driver service removed (remove-when-done)");
         stage("driver removed");
     }
+    crate::terminal_gpu::restore_terminal_gpu_preference();
     stage("total");
     std::process::exit(code);
 }
@@ -21186,6 +21202,12 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             preflights.len(),
             ids.join(", ")
         );
+    }
+    {
+        let target_ids: Vec<&str> = preflights.iter().map(|p| p.gpu_id.as_str()).collect();
+        if crate::terminal_gpu::maybe_warn_and_bind_terminal(&target_ids, "OVR race") {
+            return 2;
+        }
     }
     let total = preflights.len();
     let mut ok = 0usize;

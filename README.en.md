@@ -1,6 +1,6 @@
 # nv-uefi-unlocker: Revert Gimpvidia's limit · [FAQ](docs/faq.en.md) · [Documentation](docs/README.en.md) · [Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki)
 
-## UPDATE: 2027-01-02 Pascal TPC core unlock (GeForce 10-series tested; GP104 whole-GPC release; GP100/P100 experimental allowlist pending physical validation; GP108 topology/read-only)
+## UPDATE: 2027-01-02 Pascal TPC core unlock (GeForce 10-series tested; GP104 whole-GPC release; GP100/P100 experimental allowlist pending physical validation; GP108 topology/read-only) (Principle: https://aajax.top/2027/01/02/AGhostInTheFuseBox/)
 ## UPDATE: 2026/12/31 UTC+8 GTX 1650 (TU106 build `1f0a`) unlocks to a full TU106: 14→36 SM (**+157% CUDA cores**), 7→18 TPC, 3/3 GPC; the Tensor/RT arrays come back with the SMs and the Tensor path goes from dead to alive (HMMA 0.79→45.41/61.43 TFLOPS; Cyberpunk DLSS/RT ×1.39–3.54) — a GTX becomes RTX! ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
 ## UPDATE: 2026/12/29 UTC+8 The TPC-Unlock Championship officially kicks off today! (Full support for the 16/20/40 series — try your luck in the silicon lottery!)
 ## UPDATE: 2026/11/12 UTC+8 Bro, how did you even revert Jensen's title too??!!

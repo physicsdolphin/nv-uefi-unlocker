@@ -5246,6 +5246,14 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         cfg.delivery,
         if cfg.dry { " (dry-run)" } else { "" }
     );
+    if !cfg.dry {
+        if crate::terminal_gpu::maybe_warn_and_bind_terminal(
+            &[gpu.id.as_str()],
+            "Pascal unlock",
+        ) {
+            return 2;
+        }
+    }
     // Preflight: if windows/driver has left PGRAPH power-gated (GPC*_FS
     // reads BADF poison), run ONE disable-enable PnP cycle before doing any
     // device writes, then re-read the stock snapshot. Only the pre-write
@@ -8596,6 +8604,12 @@ pub fn run_reset_default(select: Option<&str>) -> i32 {
         "{t} {} {} (10de:{devid_u16:04x}) bar0={bar0_base:#x} PMC_BOOT_0={boot0:#010x}",
         gpu.id, geom.name
     );
+    if crate::terminal_gpu::maybe_warn_and_bind_terminal(
+        &[gpu.id.as_str()],
+        "Pascal reset-default",
+    ) {
+        return 2;
+    }
     // 4 KiB endpoint config snapshot for SBR restore + FPB snapshot for ECAM
     // rescue if the BAR dies on disable (issue #472 pattern).
     let cfg_win = match ecam_config_window(drv.as_ref(), bdf) {
