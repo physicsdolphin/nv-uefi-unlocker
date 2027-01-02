@@ -1,0 +1,12 @@
+# 3DMark Time Spy 1.2 results, read from the .3dmark-result files. Clocks are from 3DMark's own monitoring (GPU-Z).
+# 'typical' is the median while a graphics test was running. SM count comes from the tool log, offsets from EVGA Precision X1 and the owner.
+
+saved  SM  settings                            overall  graphics    cpu  GT1 fps  GT2 fps  core typical      core max   mem max temp max
+14:17  28  stock clocks                          10599     10294  12745    66.28    59.67      1949 MHz      1962 MHz  1377 MHz    61 C
+14:24  30  stock clocks                          10900     10598  13002    68.10    61.54      1949 MHz      1962 MHz  1377 MHz    60 C
+14:36  30  not recorded                         FAILED         -      -        -        -             -             -         -       -
+14:50  30  stock clocks, after a PC restart      10882     10596  12855    68.14    61.49      1949 MHz      1974 MHz  1377 MHz    60 C
+14:53  30  overclock attempt                    FAILED         -      -        -        -      2038 MHz      2050 MHz  1501 MHz    56 C
+14:56  30  overclock attempt                    FAILED         -      -        -        -      2012 MHz      2050 MHz  1501 MHz    56 C
+15:00  30  core +75, memory +400                 11152     10921  12678    70.19    63.40      1987 MHz      2025 MHz  1475 MHz    59 C
+15:02  30  core +125, memory +400               FAILED         -      -        -        -      2100 MHz      2100 MHz  1475 MHz    42 C

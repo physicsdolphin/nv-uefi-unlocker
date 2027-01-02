@@ -1,0 +1,9 @@
+# Full-load check at 30 SM right after the first unlock, then a read-only look at the eight Row 0/1 shadows and the TPC status words.
+driver SMs: 30, SMs that did work: 30
+blocks per SM: 0:28608 1:28608 2:28608 3:28608 4:28608 5:28608 6:28608 7:28608 8:28608 9:28608 10:28608 11:28608 12:28608 13:28608 14:28608 15:28608 16:28608 17:28608 18:28608 19:28608 20:28608 21:28608 22:28608 23:28608 24:28608 25:28608 26:28608 27:28608 28:28608 29:28608
+runs: 298 in 40 s, blocks checked: 858240, WRONG: 0 
+speed: 6868 GFLOPS (median)
+load: 1721 MHz, 36, 72.53 W | 1759 MHz, 51, 80.42 W | 1771 MHz, 53, 78.74 W
+-- security settings
+0x21040 = 0x0001  0x211f8 = 0x0001  0x21218 = 0x0001  0x21324 = 0x0004  0x21354 = 0x0000  0x21434 = 0x0001  0x2163c = 0x0001  0x21640 = 0x0001  0x21644 = 0x0001  0x21648 = 0x0001  0x21c38 = 0x0000  0x21c3c = 0x0000  0x21c40 = 0x0000  0x21c44 = 0x0000  0x21c48 = 0x0000  0x21c4c = 0x0000
+driver/hardware errors since the switch: 0

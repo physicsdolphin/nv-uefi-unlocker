@@ -1,0 +1,22 @@
+# Drawn by build_pascal_tpc_matrix in tools/diag-unlock.py from the register values in fuse-scan-stock.txt and full-load-30sm.txt.
+# STATUS_OPT_GPC (0x21c1c) and OPT_TPC_DEFECTIVE (0x215c8) were read on the stock card only. The unlock does not write them.
+
+28 SM (stock)
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON]   4 TPC / 4 SM
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON]   4 TPC / 4 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 28/30 TPC active = 28/30 SM (GP102: 6 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
+
+30 SM (unlocked)
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 30/30 TPC active = 30/30 SM (GP102: 6 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
