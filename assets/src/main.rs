@@ -465,9 +465,10 @@ fn locate_rom_start(raw: &[u8]) -> usize {
 }
 
 fn generate_ga102(args: &[String]) -> Result<(), String> {
-    // Two pinned GA102 goldens: `default` (1-write 2a0aa1f8, unchanged) and
-    // the opt-in 42-write all-AON candidate (`aon-all`, 136f4a1d...).
-    let mut golden = "default";
+    // Two pinned GA102 goldens: the default 38-write PLM-only all-AON
+    // golden (`aon-all`, 82b365aa...; #686 fix) and the historical 1-write
+    // `default` (2a0aa1f8).
+    let mut golden = "aon-all";
     let mut out: Option<PathBuf> = None;
     let mut i = 2;
     while i < args.len() {
@@ -476,7 +477,7 @@ fn generate_ga102(args: &[String]) -> Result<(), String> {
                 i += 1;
                 let v = args
                     .get(i)
-                    .ok_or_else(|| "--golden requires a value (default | aon-all)".to_string())?;
+                    .ok_or_else(|| "--golden requires a value (aon-all | default)".to_string())?;
                 golden = v.as_str();
             }
             s if s.starts_with("--golden=") => {
@@ -496,17 +497,17 @@ fn generate_ga102(args: &[String]) -> Result<(), String> {
     }
     let out = out.unwrap_or_else(|| PathBuf::from("v67-ga102-four-plm.bin"));
     let (payload, label) = match golden {
-        "default" => (
-            assets::payload::build_pinned_ga102()?,
-            "default 1-write",
-        ),
         "aon-all" => (
             assets::payload::build_pinned_ga102_aon()?,
-            "aon-all 42-write optional (UNPROVEN on silicon)",
+            "aon-all 38-write PLM-only default (2027-01-02; #686 fix)",
+        ),
+        "default" => (
+            assets::payload::build_pinned_ga102()?,
+            "legacy 1-write (2a0aa1f8...)",
         ),
         other => {
             return Err(format!(
-                "generate-ga102: unknown --golden '{other}' (expected default | aon-all)"
+                "generate-ga102: unknown --golden '{other}' (expected aon-all | default)"
             ))
         }
     };
@@ -584,7 +585,7 @@ fn generate_tu10x(args: &[String]) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: assets <generate [out.bin] | generate-ga102 [--golden default|aon-all] [out.bin] | generate-ad102 [out.bin] | generate-tu10x [--golden all-gates|ss] [out.bin] | generate-tu11x [out.bin] | generate-cmp-gen3|generate-cmp40hx [out.bin] | extract <src.tar.xz> <outdir> | extract-ad102 <src.tar.xz> <outdir> | extract-tu10x <src.tar.xz> <outdir> | extract-tu11x <src.tar.xz> <outdir> | extract-scrub <src.tar.xz> <outdir> | slice-proven-rm-boot <gsp_rm_boot_dbg.bin> <outdir> [tu10x|tu11x] | fw <pkg.tar.zst> <outdir> | fw-run <NVIDIA-*.run> <outdir> | gsp-sections <gsp.bin> <outdir> [all | family...] | vbios <rom>>";
+    let usage = "usage: assets <generate [out.bin] | generate-ga102 [--golden aon-all|default] [out.bin] | generate-ad102 [out.bin] | generate-tu10x [--golden all-gates|ss] [out.bin] | generate-tu11x [out.bin] | generate-cmp-gen3|generate-cmp40hx [out.bin] | extract <src.tar.xz> <outdir> | extract-ad102 <src.tar.xz> <outdir> | extract-tu10x <src.tar.xz> <outdir> | extract-tu11x <src.tar.xz> <outdir> | extract-scrub <src.tar.xz> <outdir> | slice-proven-rm-boot <gsp_rm_boot_dbg.bin> <outdir> [tu10x|tu11x] | fw <pkg.tar.zst> <outdir> | fw-run <NVIDIA-*.run> <outdir> | gsp-sections <gsp.bin> <outdir> [all | family...] | vbios <rom>>";
     let result = match args.get(1).map(String::as_str) {
         Some("generate") => {
             let out: PathBuf = args
@@ -592,9 +593,9 @@ fn main() {
                 .cloned()
                 .unwrap_or_else(|| "v67-ga102-610.43.03.bin".into())
                 .into();
-            assets::payload::build_pinned_ga102().and_then(|payload| {
+            assets::payload::build_pinned_ga102_aon().and_then(|payload| {
                 std::fs::write(&out, &payload).map_err(|e| e.to_string())?;
-                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified)", out.display(), payload.len())));
+                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; GA102 default 38-write PLM-only all-AON golden)", out.display(), payload.len())));
                 Ok(())
             })
         }

@@ -34,11 +34,11 @@
 #                     tx-tpc-probe; ss = historical 2-write SS-only golden
 #                     (FEAT_PLM + WPR2_HI, host writes SS0/SS1)
 #   --ga102-payload G GA102 V67 golden (requires the ga102 family in the
-#                     build): default = field-proven 1-write 2a0aa1f8 golden;
-#                     aon-all = optional 42-write all-AON candidate (opens
-#                     FEAT/XVE/XP3G/PTRIM/P2P/PMGR PLM gates + SS/Quadro,
-#                     needed by the ECC/ReBAR-cap/SR-IOV host arms; UNPROVEN
-#                     on silicon until readback; default stays conservative)
+#                     build): aon-all (default) = 38-write PLM-only all-AON
+#                     golden (opens FEAT/XVE/XP3G/PTRIM/P2P/PMGR PLM gates;
+#                     host writes SS/Quadro behind the opened FEAT gate and
+#                     runs the ECC/ReBAR-cap/SR-IOV host arms; #686 fix);
+#                     default = historical 1-write 2a0aa1f8 fallback
 #   --out DIR         output root (default ./usbroot)
 #   --work DIR        download/verify work dir (default ./inputs)
 #   --assets PATH     assets pipeline binary. Resolution order: this flag /
@@ -126,8 +126,8 @@ FAMILY="localhost"
 # TU10x V67 golden: all-gates (default 12-write) | ss (historical 2-write).
 TU10X_PAYLOAD="all-gates"
 TU10X_PAYLOAD_EXPLICIT=0
-# GA102 V67 golden: default (field-proven 1-write) | aon-all (optional 42-write).
-GA102_PAYLOAD="default"
+# GA102 V67 golden: aon-all (default 38-write PLM-only all-AON) | default (historical 1-write).
+GA102_PAYLOAD="aon-all"
 GA102_PAYLOAD_EXPLICIT=0
 OUT="./usbroot"
 WORK="./inputs"
@@ -746,7 +746,7 @@ if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 # GA102 has two pinned goldens; the staged filename stays historical. The
 # selected variant (--ga102-payload) picks the pin used for readback.
 V67_PAYLOAD_PINS__ga102_default="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
-V67_PAYLOAD_PINS__ga102_aon_all="136f4a1dc2e52aa314c1ddc99865258c540fae9fdc9faaf281dd2525b14e61ae"
+V67_PAYLOAD_PINS__ga102_aon_all="82b365aa9bc846bc67f9f6ec2d28ec1769b5795d552f31ded3ea05e1330ed09f"
 case "$GA102_PAYLOAD" in
     default) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_default" ;;
     aon-all) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_aon_all" ;;
@@ -1529,7 +1529,7 @@ done
 # GSP ELF SHA-256s - "badge or pinned?" stays answerable after the fact.
 # "tu10x_payload" records the selected TU10x V67 golden ("all-gates" | "ss";
 # null when the build does not include the tu10x family).
-# "ga102_payload" records the selected GA102 V67 golden ("default" | "aon-all";
+# "ga102_payload" records the selected GA102 V67 golden ("aon-all" default | "default" legacy 1-write;
 # null when the build does not include the ga102 family).
 if [[ " ${FAMILIES[*]} " == *" tu10x "* ]]; then
     TU10X_PAYLOAD_JSON=$(json_str "$TU10X_PAYLOAD")

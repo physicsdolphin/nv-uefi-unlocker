@@ -1,12 +1,12 @@
 //! CLI coverage for the two pinned GA102 V67 goldens:
-//! `generate-ga102` defaults to the field-proven 1-write image;
-//! `--golden aon-all` selects the optional 42-write AON candidate.
+//! `generate-ga102` defaults to the 38-write PLM-only all-AON image (#686 fix);
+//! `--golden default` selects the historical 1-write image.
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::process::Command;
 
 const DEFAULT: &str = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197";
-const AON_ALL: &str = "136f4a1dc2e52aa314c1ddc99865258c540fae9fdc9faaf281dd2525b14e61ae";
+const AON_ALL: &str = "82b365aa9bc846bc67f9f6ec2d28ec1769b5795d552f31ded3ea05e1330ed09f";
 const BIN: &str = env!("CARGO_BIN_EXE_assets");
 
 fn temp_out(tag: &str) -> PathBuf {
@@ -27,27 +27,27 @@ fn run(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn generate_ga102_defaults_to_default_and_accepts_aon_all() {
+fn generate_ga102_defaults_to_aon_all_and_accepts_legacy_one_write() {
     let default_out = temp_out("default");
-    let explicit_out = temp_out("default-explicit");
-    let aon_out = temp_out("aon-all");
-    for p in [&default_out, &explicit_out, &aon_out] {
+    let explicit_out = temp_out("aon-all-explicit");
+    let legacy_out = temp_out("legacy");
+    for p in [&default_out, &explicit_out, &legacy_out] {
         let _ = std::fs::remove_file(p);
     }
 
     let r = run(&["generate-ga102", default_out.to_str().unwrap()]);
     assert!(r.status.success(), "default failed: {}", String::from_utf8_lossy(&r.stderr));
-    assert_eq!(sha256_hex(&default_out), DEFAULT);
+    assert_eq!(sha256_hex(&default_out), AON_ALL);
 
-    let r = run(&["generate-ga102", "--golden=default", explicit_out.to_str().unwrap()]);
-    assert!(r.status.success(), "explicit default failed: {}", String::from_utf8_lossy(&r.stderr));
-    assert_eq!(sha256_hex(&explicit_out), DEFAULT);
+    let r = run(&["generate-ga102", "--golden=aon-all", explicit_out.to_str().unwrap()]);
+    assert!(r.status.success(), "explicit aon-all failed: {}", String::from_utf8_lossy(&r.stderr));
+    assert_eq!(sha256_hex(&explicit_out), AON_ALL);
 
-    let r = run(&["generate-ga102", "--golden", "aon-all", aon_out.to_str().unwrap()]);
-    assert!(r.status.success(), "aon-all failed: {}", String::from_utf8_lossy(&r.stderr));
-    assert_eq!(sha256_hex(&aon_out), AON_ALL);
+    let r = run(&["generate-ga102", "--golden", "default", legacy_out.to_str().unwrap()]);
+    assert!(r.status.success(), "legacy default failed: {}", String::from_utf8_lossy(&r.stderr));
+    assert_eq!(sha256_hex(&legacy_out), DEFAULT);
 
-    for p in [&default_out, &explicit_out, &aon_out] {
+    for p in [&default_out, &explicit_out, &legacy_out] {
         let _ = std::fs::remove_file(p);
     }
 }

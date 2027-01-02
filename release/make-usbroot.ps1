@@ -14,12 +14,13 @@
 #                     12-write SS+Gen3/TPC/PMGR gates, required for tpc_unlock/
 #                     tpc_lock and tx-tpc-probe; ss = historical 2-write
 #                     SS-only golden, conservative FEAT_PLM+WPR2 unlock)
-#   .\make-usbroot.ps1 -Family ga102 -Ga102Payload aon-all
-#                     (30-series payload golden choice: default = field-proven
-#                     1-write 2a0aa1f8 golden; aon-all = optional 42-write
-#                     all-AON candidate opening FEAT/XVE/XP3G/PTRIM/P2P/PMGR
-#                     PLM gates + SS/Quadro, needed by the ECC/ReBAR-cap/SR-IOV
-#                     host arms; UNPROVEN on silicon until readback)
+#   .\make-usbroot.ps1 -Family ga102 -Ga102Payload default
+#                     (30-series payload golden choice: aon-all = default
+#                     38-write PLM-only all-AON golden opening FEAT/XVE/XP3G/
+#                     PTRIM/P2P/PMGR PLM gates; host writes SS/Quadro behind
+#                     the opened FEAT gate and runs the ECC/ReBAR-cap/SR-IOV
+#                     host arms; #686 fix. default = historical 1-write
+#                     2a0aa1f8 fallback)
 #   .\make-usbroot.ps1 -UtilsSource run    (pin the nvidia-utils transport:
 #                     auto = local DriverStore (badge mode) -> Arch archive
 #                     -> first-party .run -> CachyOS cache, first that lands;
@@ -127,10 +128,10 @@ param(
     [ValidateSet("all-gates", "ss")]
     [string]$Tu10xPayload = "all-gates",
     # 30-series GA102 V67 payload golden (requires the ga102 family in the
-    # build): default = field-proven 1-write 2a0aa1f8; aon-all = optional
-    # 42-write all-AON candidate (UNPROVEN on silicon until readback).
+    # build): aon-all = default 38-write PLM-only all-AON golden (#686 fix);
+    # default = historical 1-write 2a0aa1f8 fallback.
     [ValidateSet("default", "aon-all")]
-    [string]$Ga102Payload = "default",
+    [string]$Ga102Payload = "aon-all",
     # Default to the copies shipped next to this script.
     [string]$AssetsExe = "",
     [string]$BootEfi = "",
@@ -1209,7 +1210,7 @@ $script:V67Tu10xPayloadPins = @{
 }
 $script:V67Ga102PayloadPins = @{
     "default" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
-    "aon-all" = "136f4a1dc2e52aa314c1ddc99865258c540fae9fdc9faaf281dd2525b14e61ae"
+    "aon-all" = "82b365aa9bc846bc67f9f6ec2d28ec1769b5795d552f31ded3ea05e1330ed09f"
 }
 $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = $script:V67Ga102PayloadPins[$Ga102Payload]
@@ -1708,7 +1709,7 @@ $script:MarkerFiles = @(Invoke-MarkerOffer)
 # GSP ELF SHA-256s - "badge or pinned?" stays answerable after the fact.
 # tu10x_payload records the selected TU10x V67 golden ("all-gates" | "ss";
 # null when the build does not include the tu10x family).
-# ga102_payload records the selected GA102 V67 golden ("default" | "aon-all";
+# ga102_payload records the selected GA102 V67 golden ("aon-all" default | "default" legacy 1-write;
 # null when the build does not include the ga102 family).
 $tu10xPayloadRecord = if ($Families -contains "tu10x") { $Tu10xPayload } else { $null }
 $ga102PayloadRecord = if ($Families -contains "ga102") { $Ga102Payload } else { $null }

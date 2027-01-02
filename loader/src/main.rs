@@ -1792,8 +1792,8 @@ so no transaction was attempted and nothing was written"
     // witness runs), so a mismatch logs loudly and the unlock continues -
     // read-back remains the only verdict. Pins mirror assets/src/manifest.rs
     // (update together with the payload patch tables).
-    const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8... (default 1-write GA102 golden)
-    const FNV_GA102_AON: u32 = 0xeac0_6958; // sha256 136f4a1d... (optional 42-write all-AON golden)
+    const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8... (historical 1-write GA102 golden)
+    const FNV_GA102_AON: u32 = 0x4833_9d03; // sha256 82b365aa... (default 38-write PLM-only all-AON golden)
     const FNV_AD102: u32 = 0x86e0_25c9; // sha256 952d9481... (FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0 default)
     const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates default)
     const FNV_TU10X_SS: u32 = 0xeaaa_cf5a; // sha256 b0ec9029... (historical 2-write ss-only)
@@ -1935,11 +1935,11 @@ so no transaction was attempted and nothing was written"
             Some(PayloadPin::Single { label, fnv }) if fnv == h => {
                 info!("TX: payload fnv1a32={h:#010x} matches the pinned image ({label})");
             }
-            Some(PayloadPin::Ga102) if h == FNV_GA102 => {
-                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 default 1-write; sha256 2a0aa1f8...)");
-            }
             Some(PayloadPin::Ga102) if h == FNV_GA102_AON => {
-                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 aon-all optional 42-write; sha256 136f4a1d...; UNPROVEN pending silicon readback)");
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 default 38-write PLM-only all-AON; sha256 82b365aa...; #686 fix - readback is the per-boot verdict)");
+            }
+            Some(PayloadPin::Ga102) if h == FNV_GA102 => {
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 historical 1-write; sha256 2a0aa1f8...)");
             }
             Some(PayloadPin::Tu10x) if h == FNV_TU10X => {
                 info!("TX: payload fnv1a32={h:#010x} matches the pinned image (tu10x all-gates 12-write)");
@@ -1954,7 +1954,7 @@ so no transaction was attempted and nothing was written"
             }
             Some(PayloadPin::Ga102) => {
                 log::warn!(
-                    "TX: payload fnv1a32={h:#010x} != pinned GA102 images {FNV_GA102:#010x} (default 1-write) / {FNV_GA102_AON:#010x} (optional aon-all 42-write) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
+                    "TX: payload fnv1a32={h:#010x} != pinned GA102 images {FNV_GA102_AON:#010x} (default aon-all 38-write PLM-only) / {FNV_GA102:#010x} (historical 1-write) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
                 );
             }
             Some(PayloadPin::Tu10x) => {

@@ -31,6 +31,7 @@ falcgen synth --family tu11x --gate ss                 # = 56e5addb… (pinned; 
 # AD102 BAR1 64G (= cf3566d0…, the eight-card artifact, PROVEN; other 2^n
 # sizes emit an UNPROVEN manifest flag)
 falcgen synth --family ad102 --gate ss                 # = 952d9481… (default golden: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 six-write grammar; serves SS/OVR/XVE/ECC and retires the feat-only marker)
+falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon.bin     # = 82b365aa… (GA102 default 38-write PLM-only all-AON golden; #686 fix; supersedes the 42-write #660 image)
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
 # CMP 40HX (10de:1f0b) full-unlock (SS+Gen3) default six-write payload
 # (pinned; aliases 40hx/cmp-gen3; requires the loader host phase)
@@ -111,7 +112,7 @@ git.
   0xFF38/40/44/4C, stride 0x18, copy base 0x600, main SP 0xFFF0 — all
   trace-proven.
 - **G2** Golden tables reproduced byte-for-byte: TU102 `b0ec9029…` /
-  GA102 `2a0aa1f8…` / AD102 `952d9481…` (the 2027-01-02 default
+  GA102 `2a0aa1f8…` (historical 1-write; default 38-write PLM-only `82b365aa…`) / AD102 `952d9481…` (the 2027-01-02 default
   FEAT+XVE+RECONF six-write golden; the legacy four-write chain
   `44c36b2d…` remains reproducible through `synth_ad102`).
 - **G3** TU116, the first fully first-principles die (`--gate ss` now pins
