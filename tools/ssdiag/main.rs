@@ -7398,9 +7398,17 @@ fn find_pcie_cap_off(rd: &dyn Fn(u32) -> u32) -> Option<u32> {
     None
 }
 
+fn devcap_flr_supported(devcap: u32) -> bool {
+    devcap & (1 << 28) != 0
+}
+
+fn xve_sw_reset_readable(v: u32) -> bool {
+    v != 0 && v != 0xFFFF_FFFF
+}
+
 /// One decoded PCIe link-caps line (endpoint or upstream port), including
-/// the raw four config words so readers can compare against field logs.
-fn print_link_caps_line(rd: &dyn Fn(u32) -> u32, poff: u32, label: &str) {
+/// the raw config words so readers can compare against field logs.
+fn print_link_caps_line(rd: &dyn Fn(u32) -> u32, poff: u32, label: &str, show_devcap: bool) {
     let lnkcap = rd(poff + 0x0C);
     let ctl_sta = rd(poff + 0x10);
     let cap2 = rd(poff + 0x2C);
@@ -7436,14 +7444,33 @@ fn print_link_caps_line(rd: &dyn Fn(u32) -> u32, poff: u32, label: &str) {
     } else {
         red(&sta_s)
     };
-    println!(
-        "{} LnkCap max {} | LnkSta {} | LnkCap2 [{}] | LnkCtl2 TLS {} | raw lnkcap={lnkcap:#010x} lnkctl/sta={ctl_sta:#010x} lnkcap2={cap2:#010x} lnkctl2/sta2={ctl2_sta2:#010x}",
-        tag(&format!("config-space link caps ({label}):")),
-        paint("36", &cap_s),
-        sta_c,
-        paint("36", &speeds),
-        paint("36", &gen_name(tls)),
-    );
+    if show_devcap {
+        let devcap = rd(poff + 0x04);
+        let flr_s = if devcap_flr_supported(devcap) {
+            green("FLReset+")
+        } else {
+            yellow("FLReset-")
+        };
+        println!(
+            "{} LnkCap max {} | LnkSta {} | LnkCap2 [{}] | LnkCtl2 TLS {} | DevCap {} ({}) | raw lnkcap={lnkcap:#010x} lnkctl/sta={ctl_sta:#010x} lnkcap2={cap2:#010x} lnkctl2/sta2={ctl2_sta2:#010x} devcap={devcap:#010x}",
+            tag(&format!("config-space link caps ({label}):")),
+            paint("36", &cap_s),
+            sta_c,
+            paint("36", &speeds),
+            paint("36", &gen_name(tls)),
+            hx32(devcap),
+            flr_s,
+        );
+    } else {
+        println!(
+            "{} LnkCap max {} | LnkSta {} | LnkCap2 [{}] | LnkCtl2 TLS {} | raw lnkcap={lnkcap:#010x} lnkctl/sta={ctl_sta:#010x} lnkcap2={cap2:#010x} lnkctl2/sta2={ctl2_sta2:#010x}",
+            tag(&format!("config-space link caps ({label}):")),
+            paint("36", &cap_s),
+            sta_c,
+            paint("36", &speeds),
+            paint("36", &gen_name(tls)),
+        );
+    }
 }
 
 /// Upstream port (parent bridge) config-space link caps, immediately after
@@ -7487,6 +7514,7 @@ fn print_root_port_link(drv: &dyn Phys, devinst: u32, gpu_bdf: Option<(u32, u32,
             &rd,
             poff,
             &format!("upstream port bus {bus} dev {dev} fn {func}"),
+            false,
         );
         return;
     }
@@ -7729,7 +7757,7 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
         pcie_off = find_pcie_cap_off(&rd);
     }
     if let Some(poff) = pcie_off {
-        print_link_caps_line(&rd, poff, &format!("bus {bus} dev {dev} fn {func}"));
+        print_link_caps_line(&rd, poff, &format!("bus {bus} dev {dev} fn {func}"), true);
     } else {
         println!(
             "{} {}",
@@ -7779,8 +7807,14 @@ fn print_xve_reset_ctrl(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u
         return;
     }
     let decoupled = (v >> 17) & 1 == 0;
+    let sw_rst = rd(0x718);
+    let sw_rst_s = if xve_sw_reset_readable(sw_rst) {
+        format!(" | SW_RESET (0x718) = {}", hx32(sw_rst))
+    } else {
+        String::new()
+    };
     println!(
-        "{} = {} bit17={} ({})",
+        "{} = {} bit17={} ({}){sw_rst_s}",
         tag("XVE-RESET (config 0x700):"),
         hx32(v),
         paint("93", &((v >> 17) & 1).to_string()),
@@ -26332,6 +26366,15 @@ mod tests {
         let start = std::time::Instant::now();
         remove_temp_sys(&path);
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn devcap_flr_and_xve_sw_reset_helpers_match_field_values() {
+        assert!(devcap_flr_supported(0x112c_8de1)); // TU104 RTX 2060 (#415/#517)
+        assert!(!devcap_flr_supported(0x0064_8de1)); // Tesla T10 (bit 28 clear)
+        assert!(xve_sw_reset_readable(0x0014_80a2)); // GP104/XVE SW_RESET default
+        assert!(!xve_sw_reset_readable(0));
+        assert!(!xve_sw_reset_readable(0xFFFF_FFFF));
     }
 
 }
