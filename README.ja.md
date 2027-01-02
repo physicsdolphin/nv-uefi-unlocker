@@ -1,6 +1,6 @@
 # nv-uefi-unlocker: Gimpvidia の制限を元に戻す · [FAQ](docs/faq.en.md) · [ドキュメント](docs/README.en.md) · [Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki)
 
-## UPDATE: 2027-01-02 Pascal TPC コアのアンロックに成功 — 全ラインナップ対応（原理：https://aajax.top/2027/01/02/AGhostInTheFuseBox/）
+## UPDATE: 2027-01-02 Pascal TPC コアのアンロックに成功 — GeForce 10 シリーズ実測; GP104 は GPC 単位の解放に対応; GP102 は TITAN XP 化に対応（GTX 1080 Ti 28→30 SM、実測）; GP100/P100 は実験的 allowlist、物理検証は未実施; GP108 はトポロジ/読み取り専用（原理：https://aajax.top/2027/01/02/AGhostInTheFuseBox/）
 ## UPDATE: 2026/12/31 UTC+8 GTX 1650（TU106 ベースの `1f0a`）が完全な TU106 へアンロック: 14→36 SM（**CUDA コア +157%**）、7→18 TPC、3/3 GPC。Tensor/RT アレイは SM とともに復活し、Tensor パスは死んだ状態から生きた状態へ（HMMA 0.79→45.41/61.43 TFLOPS、Cyberpunk DLSS/RT ×1.39–3.54）——GTX が RTX になります！ ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
 ## UPDATE: 2026/12/29 UTC+8 TPC アンロック選手権が本日正式に開幕！（16/20/40 シリーズを全面サポート——シリコンくじで運試しを！）
 ## UPDATE: 2026/11/12 UTC+8 兄貴、どうやって Jensen の肩書きまで元に戻したんだ??!!

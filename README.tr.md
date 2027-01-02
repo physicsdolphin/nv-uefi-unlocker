@@ -1,6 +1,6 @@
 # nv-uefi-unlocker: NVIDIA GPU için UEFI tabanlı kilit açma aracı
 
-## UPDATE: 2027-01-02 Pascal TPC çekirdek kilidi açma başarılı — tüm seri destekli (Prensip: https://aajax.top/2027/01/02/AGhostInTheFuseBox/)
+## UPDATE: 2027-01-02 Pascal TPC çekirdek kilidi açma başarılı — GeForce 10 serisi test edildi; GP104 tam GPC serbest bırakma; GP102 TITAN XP'ye dönüşüm (GTX 1080 Ti 28→30 SM, test edildi); GP100/P100 deneysel allowlist, fiziksel doğrulama bekliyor; GP108 yalnızca topoloji/okuma (Prensip: https://aajax.top/2027/01/02/AGhostInTheFuseBox/)
 ## UPDATE: 2026/12/31 UTC+8 GTX 1650 (TU106 tabanlı `1f0a`) tam kapasiteli bir TU106'ya dönüştü: 14→36 SM (CUDA çekirdeklerinde **%157 artış**), 7→18 TPC, 3/3 GPC; Tensor/RT dizileri SM'lerle birlikte tamamen geri geldi ve Tensor yolu ölüden canlıya döndü (HMMA 0.79→45.41/61.43 TFLOPS; Cyberpunk DLSS/RT ×1.39–3.54) — bir GTX artık RTX! ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
 ## UPDATE: 2026/12/29 UTC+8 Çekirdek Açma Şampiyonası bugün resmen başlıyor! (16/20/40 serilerinin tamamı destekleniyor — silikon piyangosunda şansınızı deneyin!)
 
