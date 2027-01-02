@@ -368,6 +368,78 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertIn(note, report(1, 0xFFFF_FFFF))
         self.assertNotIn(note, report(0, 0))
 
+    def test_ga104_2487_per_tpc_defect_not_obscured_by_coarse_gpc_state(self):
+        # Synthetic #652-shaped GA104 (10de:2487) reporting regression: GPC0
+        # and GPC5 are whole-disabled (OPT_GPC_DISABLE=0x21, STAT_GPC=0x61),
+        # GPC1.TPC0 and GPC2.TPC0 are unmarked OPT cuts, and GPC5.TPC2 carries
+        # a positive per-TPC defect mark. Neither a zero/unreadable coarse
+        # OPT_GPC_DEFECTIVE word nor an unreadable companion per-TPC DEF/CP
+        # word may obscure the positive GPC5.TPC2 [DEF] classification.
+        base = {
+            0x0082_0350: 0x21,        # OPT_GPC_DISABLE (GPC0 + GPC5)
+            0x0082_0C1C: 0x61,        # STAT_GPC (disabled 0x21, sentinel 0x40)
+            0x0082_0C38: 0x3F,        # GPC0 STATUS (disabled)
+            0x0082_0C3C: 0x31,        # GPC1 STATUS (TPC0 off)
+            0x0082_0C40: 0x31,        # GPC2 STATUS (TPC0 off)
+            0x0082_0C44: 0x30,        # GPC3 STATUS (full)
+            0x0082_0C48: 0x30,        # GPC4 STATUS (full)
+            0x0082_0C4C: 0x3F,        # GPC5 STATUS (disabled)
+            0x0082_0760: 0x0F,        # GPC0 OPT
+            0x0082_0764: 0x01,        # GPC1 OPT
+            0x0082_0768: 0x01,        # GPC2 OPT
+            0x0082_076C: 0x00,        # GPC3 OPT
+            0x0082_0770: 0x00,        # GPC4 OPT
+            0x0082_0774: 0x0F,        # GPC5 OPT
+        }
+        gpc_def_cases = (0x0000_0000, 0xBADF_5040, 0xFFFF_FFFF)
+        per_tpc_cases = (
+            (0x04, 0x04),
+            (0x04, 0x00),
+            (0x00, 0x04),
+            (0x04, 0xBADF_5040),
+            (0x04, 0xFFFF_FFFF),
+            (0xBADF_5040, 0x04),
+            (0xFFFF_FFFF, 0x04),
+        )
+        for gpc_def in gpc_def_cases:
+            for def5, cp5 in per_tpc_cases:
+                with self.subTest(gpc_def=hex(gpc_def), def5=hex(def5),
+                                  cp5=hex(cp5)):
+                    bar = self._ga104_2487_bar({
+                        **base,
+                        0x0082_05C4: gpc_def,  # OPT_GPC_DEFECTIVE (coarse)
+                        0x0082_05AC: def5,     # TPC_GPC5_DEFECTIVE
+                        0x0082_04CC: cp5,      # TPC_GPC5_DISABLE_CP
+                    })
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        self.mod.print_ampada_pipeline_check(bar)
+                    text = out.getvalue()
+                    self.assertIn(
+                        f"OPT_GPC_DISABLE=0x00000021 (bit per GPC)  "
+                        f"OPT_GPC_DEFECTIVE={gpc_def:#010x} (bit per GPC)",
+                        text)
+                    self.assertIn(
+                        "  GPC0  [OFF] [OFF] [OFF] [OFF]   "
+                        "0 TPC / 0 SM (GPC disabled)", text)
+                    self.assertIn(
+                        "  GPC5  [OFF] [OFF] [DEF] [OFF]   "
+                        "0 TPC / 0 SM (GPC disabled)", text)
+                    self.assertIn("total: 14/24 TPC active = 28/48 SM", text)
+                    self.assertIn(
+                        "cuts: 2 fuse/OFF (yellow), 0 RECONF (orange), "
+                        "1 protected defect DEF, 7 TPC in GPC-disabled rows",
+                        text)
+                    self.assertIn(
+                        "experimentability: 2 OFF candidate(s) "
+                        "[2 fuse/OFF yellow, 0 RECONF orange], "
+                        "1 DEF protected, 7 TPC in GPC-disabled rows, "
+                        "0 DEF/CP-unmapped", text)
+                    self.assertIn(
+                        "DEFECT=0 is not a defect-free certificate", text)
+                    self.assertNotIn(
+                        "every per-TPC cut carries a DEF/CP marker", text)
+
     def test_read_tpc_scan_ad107_4060l(self):
         regs = {
             0x0000_0000: 0x1970_00A1,
