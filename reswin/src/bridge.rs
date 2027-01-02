@@ -191,7 +191,7 @@ pub fn prefetch_window(
     base_hi: u32,
     limit_hi: u32,
 ) -> Option<Window> {
-    if (base_reg & 0xfff0) == 0xfff0 {
+    if base_reg == 0xffff || (base_hi == 0 && (base_reg & 0xfff0) == 0xfff0) {
         return None;
     }
     let base = (((base_reg & 0xfff0) as u64) << 16) | ((base_hi as u64) << 32);
@@ -220,9 +220,10 @@ pub fn encode_prefetch_window(win: Window) -> Option<(u16, u16, u32, u32)> {
     let limit_lo = ((win.end >> 16) as u16) & 0xfff0;
     let base_hi = (win.start >> 32) as u32;
     let limit_hi = (win.end >> 32) as u32;
-    // An all-ones low dword is the disabled encoding - never program it
-    // as a "window".
-    if (base_lo & 0xfff0) == 0xfff0 {
+    // An all-ones low dword with base_hi == 0 is the 32-bit disabled
+    // encoding - never program it as a window. Above 4 GiB (base_hi != 0),
+    // 0xNN_fff0_0000 is a legitimate 1 MiB-aligned base.
+    if base_hi == 0 && (base_lo & 0xfff0) == 0xfff0 {
         return None;
     }
     Some((base_lo, limit_lo, base_hi, limit_hi))
@@ -266,6 +267,17 @@ mod tests {
     fn disabled_prefetch_window_is_none() {
         assert!(prefetch_window(0xfff0, 0x0000, 0, 0).is_none());
         assert!(prefetch_window(0x0000, 0x0000, 0, 0).is_none());
+        assert!(prefetch_window(0xffff, 0x7ff1, 0x3f, 0x40).is_none());
+    }
+
+    #[test]
+    fn sixty_four_bit_window_starting_at_fff0_low_round_trips() {
+        let w = Window::new(0x3f_fff0_0000, 0x40_7fff_ffff).unwrap();
+        let (bl, ll, bh, lh) = encode_prefetch_window(w).unwrap();
+        assert_eq!((bl, ll, bh, lh), (0xfff0, 0x7ff0, 0x3f, 0x40));
+        assert_eq!(prefetch_window(bl, ll, bh, lh).unwrap(), w);
+        // Same decode with the read-only 64-bit capability flag bit set.
+        assert_eq!(prefetch_window(0xfff1, 0x7ff1, 0x3f, 0x40).unwrap(), w);
     }
 
     #[test]

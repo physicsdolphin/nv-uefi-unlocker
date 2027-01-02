@@ -226,6 +226,19 @@ class PlatformPlannerTests(unittest.TestCase):
         self.assertIsNone(np)
         self.assertEqual(pf, (0x20_0000_0000, 0x2F_FFFF_FFFF))
 
+    def test_bridge_prefetch_64bit_base_lo_fff0(self):
+        fn = self.mod._prefetch_window
+        self.assertEqual(
+            fn(0xFFF1, 0x7FF1, 0x3F, 0x40),
+            (0x3F_FFF0_0000, 0x40_7FFF_FFFF),
+        )
+        self.assertEqual(
+            fn(0xFFF0, 0x7FF0, 0x3F, 0x40),
+            (0x3F_FFF0_0000, 0x40_7FFF_FFFF),
+        )
+        self.assertIsNone(fn(0xFFFF, 0x7FF1, 0x3F, 0x40))
+        self.assertIsNone(fn(0xFFF0, 0x0000, 0, 0))
+
     def test_static_crs_template_is_medium_confidence(self):
         mod = self.mod
         tpl = bytearray(46)

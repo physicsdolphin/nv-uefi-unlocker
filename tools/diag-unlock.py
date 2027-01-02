@@ -7488,7 +7488,7 @@ def _mem_window(base_reg, limit_reg):
 
 
 def _prefetch_window(base_reg, limit_reg, base_hi, limit_hi):
-    if (base_reg & 0xFFF0) == 0xFFF0:
+    if base_reg == 0xFFFF or (base_hi == 0 and (base_reg & 0xFFF0) == 0xFFF0):
         return None
     base = ((base_reg & 0xFFF0) << 16) | ((base_hi & 0xFFFFFFFF) << 32)
     limit = (((limit_reg & 0xFFF0) << 16) | ((limit_hi & 0xFFFFFFFF) << 32)
