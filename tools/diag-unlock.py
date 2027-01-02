@@ -6790,8 +6790,12 @@ def _le32(buf, off):
     return int.from_bytes(buf[off : off + 4], "little")
 
 
-def prom_pcir_info(rom, off):
-    if off < 0 or off + 0x1A > len(rom) or rom[off : off + 2] != b"\x55\xaa":
+def _prom_pcir_info_at(rom, off, require_sig=True):
+    if off < 0 or off + 0x1A > len(rom):
+        return None
+    sig = rom[off : off + 2]
+    is_vn = sig == b"VN"  # NVIDIA "VN" (0x4E56) 0xE0 expansion subimage header
+    if require_sig and sig != b"\x55\xaa" and not is_vn:
         return None
     pcir_rel = _le16(rom, off + 0x18)
     if pcir_rel is None:
@@ -6805,6 +6809,8 @@ def prom_pcir_info(rom, off):
     slen = _le16(rom, p + 0x0A)
     sub = _le16(rom, p + 0x10)
     code_type = rom[p + 0x14]
+    if require_sig and is_vn and code_type != 0xE0:
+        return None
     npde_at = (p + slen + 0xF) & ~0xF
     if rom[npde_at : npde_at + 4] == b"NPDE":
         ext_len = _le16(rom, npde_at + 6)
@@ -6819,11 +6825,20 @@ def prom_pcir_info(rom, off):
     }
 
 
+def prom_pcir_info(rom, off):
+    return _prom_pcir_info_at(rom, off, require_sig=True)
+
+
 def prom_find_expansion(image):
+    if len(image) < 2 or image[0:2] != b"\x55\xaa":
+        return None
     curr = 0
     base_size = None
     for _ in range(16):
-        info = prom_pcir_info(image, curr)
+        # Continuation subimages (curr > 0) follow assets/vbios.rs, romcore/walk.rs,
+        # and loader/tx_fwsec.rs: NVIDIA 0xE0 VBIOS_EXT subimages use "VN" (0x4E56)
+        # instead of 0xAA55, validated via PCIR/NPDS/RGIS.
+        info = _prom_pcir_info_at(image, curr, require_sig=(curr == 0))
         if info is None:
             return None
         if info["code_type"] == 0xE0:
