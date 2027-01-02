@@ -25,7 +25,7 @@ cargo test                   # 单元 + 金标钉 SHA 自测（无条件跑）
 falcgen synth --family tu11x --gate ss                 # = 56e5addb…（pinned；标准四门金标：$r3 入口 + 写型 D27 终端 DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G；loader 走 fuse-shadow + clean FLR）
 # AD102 BAR1 64G（= cf3566d0… 八卡工件，PROVEN；其余 2^n 档产 manifest 标 UNPROVEN）
 falcgen synth --family ad102 --gate ss                 # = 952d9481…（默认金标：FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 六写文法；服务 SS/OVR/XVE/ECC，旧 feat-only 标记退役）
-falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon.bin     # = 82b365aa…（GA102 默认 38 写 PLM-only all-AON 金标；#686 修复，旧 42 写 #660 已退役）
+falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon.bin     # = 632b6828…（GA102 默认 44 写 PLM-only all-AON 金标；#686 修复，旧 42 写 #660 已退役）
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
 # CMP 40HX (10de:1f0b) 全解锁（SS+Gen3）默认六写 payload（pinned；别名 40hx/cmp-gen3；需 loader 宿主阶段）
 falcgen synth --family tu102 --gate cmp40hx --out v67-cmp40hx-gen3.bin
@@ -90,7 +90,7 @@ VBIOS 字节，属于不入库产物。
   `--crypt`（`--fuc4` 切 fuc4 变体）。
 - **G1** 栈几何推导（窄解释器 trace）：活帧 0xFF38/40/44/4C、步长 0x18、拷贝基
   0x600、主 SP 0xFFF0 全部 trace 证明。
-- **G2** 金标逐字节复现：TU102 `b0ec9029…` / GA102 `2a0aa1f8…`（历史 1 写；默认 38 写 PLM-only `82b365aa…`） / AD102 `952d9481…`（2027-01-02 默认 FEAT+XVE+RECONF+FEAT_PLM_0 六写金标；历史四写链 `44c36b2d…` 仍由 `synth_ad102` 逐字节复现）。
+- **G2** 金标逐字节复现：TU102 `b0ec9029…` / GA102 `2a0aa1f8…`（历史 1 写；默认 44 写 PLM-only `632b6828…`） / AD102 `952d9481…`（2027-01-02 默认 FEAT+XVE+RECONF+FEAT_PLM_0 六写金标；历史四写链 `44c36b2d…` 仍由 `synth_ad102` 逐字节复现）。
 - **G3** TU116 第一性原理首例（`--gate ss` 标准金标现钉 `56e5addb…`：`$r3` 入口 +
   写型 0xD27 终端，四门写链 DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0；
   下游 cmp30hx-unlocker 实测路径：本 payload 开四门 → loader 宿主 volatile

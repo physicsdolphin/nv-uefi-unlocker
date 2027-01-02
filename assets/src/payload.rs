@@ -57,16 +57,16 @@ pub fn build_pinned_ga102() -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
-/// Default GA102 38-write all-AON PLM-only golden write chain (2026-12-31;
+/// Default GA102 44-write all-AON PLM-only golden write chain (2026-12-31;
 /// promoted after #660 silicon verification 2027-01-02; fixed after #686 to
 /// drop the hardcoded Quadro/SS0/SS1 values and the PBUS witness). Mirrors
 /// tools/falcgen/src/synth.rs GA102_AON_WRITES: 10 core PLM gates
-/// (FEAT_PLM/FEAT_PLM_0, XVE C/D4/ED0/D0, XVE_B/fe4/D8/ff4) + 28 AON
-/// completeness/research PLM gates. SS0/SS1 and Quadro are host-written
+/// (FEAT_PLM/FEAT_PLM_0, XVE C/D4/ED0/D0, XVE_B/fe4/D8/ff4) + 34 AON
+/// completeness/research PLM gates (including the FEAT 0x823b00..1c tail set). SS0/SS1 and Quadro are host-written
 /// behind the opened FEAT_PLM, so `quadro = false` stays authoritative. The
 /// historical 1-write 2a0aa1f8 image remains available through
 /// build_pinned_ga102 (`--golden default`).
-pub const GA102_AON_WRITES: [(u32, u32); 38] = [
+pub const GA102_AON_WRITES: [(u32, u32); 44] = [
     (0x0082_3804, 0xffff_ffff), // FEAT_OVR_PLM
     (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC overrides)
     (0x0008_8ff8, 0xffff_ffff), // XVE_C_PLM
@@ -78,6 +78,12 @@ pub const GA102_AON_WRITES: [(u32, u32); 38] = [
     (0x0008_8ff0, 0xffff_ffff), // XVE_D8_PLM
     (0x0008_8ff4, 0xffff_ffff), // XVE / AD1X_XVE_PLM
     (0x0082_3b00, 0xffff_ffff), // FEAT SEC2-only ROW_REMAP gate
+    (0x0082_3b04, 0xffff_ffff), // FEAT GFX_SPEED_SELECT_PLM (0x823830 override gate)
+    (0x0082_3b08, 0xffff_ffff), // FEAT KFUSE_PLM
+    (0x0082_3b0c, 0xffff_ffff), // FEAT RESHIFT_GPC_RAIL_PLM
+    (0x0082_3b10, 0xffff_ffff), // FEAT RESHIFT_GPC_CTRL_CYA_PLM
+    (0x0082_3b18, 0xffff_ffff), // FEAT MEMQUAL_PLM
+    (0x0082_3b1c, 0xffff_ffff), // FEAT SECURITY_MONITOR_PLM
     (0x0008_e1b0, 0xffff_ffff),
     (0x0008_e1b4, 0xffff_ffff),
     (0x0008_e1b8, 0xffff_ffff),
@@ -220,8 +226,8 @@ fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
     p
 }
 
-/// Build the default GA102 38-write PLM-only all-AON payload and verify its
-/// pinned SHA-256 (82b365aa...). The historical 1-write fallback is
+/// Build the default GA102 44-write PLM-only all-AON payload and verify its
+/// pinned SHA-256 (632b6828...). The historical 1-write fallback is
 /// `build_pinned_ga102`.
 pub fn build_pinned_ga102_aon() -> Result<Vec<u8>, String> {
     let payload = synth_ga102_pivot(&GA102_AON_WRITES);
@@ -744,7 +750,7 @@ mod tests {
 
     #[test]
     fn ga102_aon_default_payload_is_plm_only_and_reproduces_pinned_sha256() {
-        assert_eq!(GA102_AON_WRITES.len(), 38);
+        assert_eq!(GA102_AON_WRITES.len(), 44);
         for &(addr, val) in &GA102_AON_WRITES {
             assert_eq!(val, 0xffff_ffff, "PLM {addr:#010x} must open to all-ones");
             assert!(
@@ -760,8 +766,14 @@ mod tests {
                 .any(|w| w == 0x0390_0888_u32.to_le_bytes()),
             "hardcoded Quadro value must not be in the payload (#686)"
         );
+        for addr in [0x0082_3b04, 0x0082_3b08, 0x0082_3b0c, 0x0082_3b10, 0x0082_3b18, 0x0082_3b1c] {
+            assert!(
+                GA102_AON_WRITES.iter().any(|&(a, v)| a == addr && v == 0xffff_ffff),
+                "FEAT tail PLM {addr:#010x} missing from default payload"
+            );
+        }
         // Mirrors loader/src/main.rs FNV_GA102_AON.
-        assert_eq!(fnv1a32(&payload), 0x4833_9d03);
+        assert_eq!(fnv1a32(&payload), 0x9601_0201);
     }
 
     #[test]

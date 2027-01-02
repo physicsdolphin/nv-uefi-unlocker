@@ -1,12 +1,12 @@
 //! CLI coverage for the two pinned GA102 V67 goldens:
-//! `generate-ga102` defaults to the 38-write PLM-only all-AON image (#686 fix);
+//! `generate-ga102` defaults to the 44-write PLM-only all-AON image (#686 fix);
 //! `--golden default` selects the historical 1-write image.
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::process::Command;
 
 const DEFAULT: &str = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197";
-const AON_ALL: &str = "82b365aa9bc846bc67f9f6ec2d28ec1769b5795d552f31ded3ea05e1330ed09f";
+const AON_ALL: &str = "632b6828420b20b39e421766ec731981746563c112d62058f3670d354d8f8844";
 const BIN: &str = env!("CARGO_BIN_EXE_assets");
 
 fn temp_out(tag: &str) -> PathBuf {

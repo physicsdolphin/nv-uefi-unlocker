@@ -465,8 +465,8 @@ fn locate_rom_start(raw: &[u8]) -> usize {
 }
 
 fn generate_ga102(args: &[String]) -> Result<(), String> {
-    // Two pinned GA102 goldens: the default 38-write PLM-only all-AON
-    // golden (`aon-all`, 82b365aa...; #686 fix) and the historical 1-write
+    // Two pinned GA102 goldens: the default 44-write PLM-only all-AON
+    // golden (`aon-all`, 632b6828...; #686 fix) and the historical 1-write
     // `default` (2a0aa1f8).
     let mut golden = "aon-all";
     let mut out: Option<PathBuf> = None;
@@ -499,7 +499,7 @@ fn generate_ga102(args: &[String]) -> Result<(), String> {
     let (payload, label) = match golden {
         "aon-all" => (
             assets::payload::build_pinned_ga102_aon()?,
-            "aon-all 38-write PLM-only default (2027-01-02; #686 fix)",
+            "aon-all 44-write PLM-only default (2027-01-02; #686 fix)",
         ),
         "default" => (
             assets::payload::build_pinned_ga102()?,
@@ -595,7 +595,7 @@ fn main() {
                 .into();
             assets::payload::build_pinned_ga102_aon().and_then(|payload| {
                 std::fs::write(&out, &payload).map_err(|e| e.to_string())?;
-                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; GA102 default 38-write PLM-only all-AON golden)", out.display(), payload.len())));
+                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; GA102 default 44-write PLM-only all-AON golden)", out.display(), payload.len())));
                 Ok(())
             })
         }

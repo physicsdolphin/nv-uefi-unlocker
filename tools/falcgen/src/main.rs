@@ -114,7 +114,7 @@ fn help_text(p: &Paint) -> String {
         "  {}",
         p.example("falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon.bin")
     ));
-    l("  #   GA102 default 38-write PLM-only all-AON golden (#686 fix).");
+    l("  #   GA102 default 44-write PLM-only all-AON golden (#686 fix).");
     l(&format!(
         "  {}",
         p.example("falcgen synth --family tu102 --gate six --writes 0x409650=0xffffffff,0x1fa828=0x0 --out six.bin")
@@ -338,7 +338,7 @@ fn help_text(p: &Paint) -> String {
     l("  ss             Factory unlock chain (FEAT PLM + WPR2_HI); ad102 =");
     l("                 FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 (six-write grammar).");
     l("                 Pinned goldens: tu102 b0ec9029, tu11x 56e5addb,");
-    l("                 ga102 82b365aa (default aon-all), 2a0aa1f8 (legacy 1-write), ad102 952d9481.");
+    l("                 ga102 632b6828 (default aon-all), 2a0aa1f8 (legacy 1-write), ad102 952d9481.");
     l("                 tu11x = $r3 entry + write-only 0xD27 terminal (four");
     l("                 Gen3/fuse PLM gates; host fuse-shadow + clean FLR).");
     l("  pivot          CMP50 stack-pivot chain; tu102 2..=328, ga102 2..=59 writes.");
@@ -364,10 +364,12 @@ fn help_text(p: &Paint) -> String {
     l("                 the selector phase and runs the fuse-shadow stage. Aliases:");
     l("                 `cmp-gen3` (original name) and `40hx`. Interp-replay green;");
     l("                 FIELD-UNPROVEN pending 10de:1f0b silicon.");
-    l("  aon-all        ga102 only: DEFAULT 38-write PLM-only all-AON golden");
+    l("  aon-all        ga102 only: DEFAULT 44-write PLM-only all-AON golden");
     l("                 (FEAT_PLM/FEAT_PLM_0 + XVE C/D4/ED0/D0/B/fe4/D8/ff4 +");
-    l("                 0x823b00 + XP3G_PHY 0x8e1b0..ec + PTRIM_SYS 8 + NV_P2P +");
-    l("                 PTRIM_GPC + PMGR). Opens PLM gates only; SS/Quadro and");
+    l("                 FEAT tail 0x823b00..1c (b04 GFX_SPEED_SELECT, b08 KFUSE,");
+    l("                 b0c/b10 GPC reshift, b18 MEMQUAL, b1c SECURITY_MONITOR;");
+    l("                 b14 stock-open omitted) + XP3G_PHY 0x8e1b0..ec +");
+    l("                 PTRIM_SYS 8 + NV_P2P + PTRIM_GPC + PMGR). Opens PLM gates only; SS/Quadro and");
     l("                 SRIOV/ReBAR/ECC value writes stay host-side (loader writes");
     l("                 SS0/SS1/Quadro behind the opened FEAT gate, so");
     l("                 quadro=false is authoritative). #686 fix: dropped the");
@@ -607,11 +609,11 @@ fn cmd_synth(args: &[String]) {
         }
         Some("aon-all") => {
             if family != "ga102" {
-                eprintln!("falcgen synth: --gate aon-all is ga102-only (the default 38-write PLM-only all-AON golden is defined for the GA10x payload family)");
+                eprintln!("falcgen synth: --gate aon-all is ga102-only (the default 44-write PLM-only all-AON golden is defined for the GA10x payload family)");
                 std::process::exit(2);
             }
             proven = true;
-            gate_desc = "aon-all ga102 (default 38-write PLM-only AON golden, 2026-12-31; #686 fix: drops the former non-PLM Quadro/SS0/SS1/witness writes: 10 core PLM gates - FEAT_PLM 0x823804, FEAT_PLM_0 0x823800, XVE C/D4/ED0/D0 PLMs, XVE_B/fe4/D8/ff4 - plus 28 AON completeness/research PLM gates: FEAT row-remap gate 0x823b00 (no 0x823824 value), XP3G_PHY 0x8e1b0..ec (16), PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4; every write is a PLM gate <- 0xffffffff; SS0/SS1/Quadro are host-written behind FEAT_PLM so quadro=false stays authoritative; fits the GA102 base-pivot lane (59 capacity) and leaves SRIOV/ReBAR/ECC value writes to the opt-in host arms; readback remains the per-boot verdict)".to_string();
+            gate_desc = "aon-all ga102 (default 44-write PLM-only AON golden, 2026-12-31; #686 fix: drops the former non-PLM Quadro/SS0/SS1/witness writes: 10 core PLM gates - FEAT_PLM 0x823804, FEAT_PLM_0 0x823800, XVE C/D4/ED0/D0 PLMs, XVE_B/fe4/D8/ff4 - plus 34 AON completeness/research PLM gates: FEAT tail 0x823b00..1c (0x823b04 GFX_SPEED_SELECT, 0x823b08 KFUSE, 0x823b0c/10 GPC reshift, 0x823b18 MEMQUAL, 0x823b1c SECURITY_MONITOR; 0x823b14 stock-open omitted; no value writes), XP3G_PHY 0x8e1b0..ec (16), PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4; every write is a PLM gate <- 0xffffffff; SS0/SS1/Quadro are host-written behind FEAT_PLM so quadro=false stays authoritative; fits the GA102 base-pivot lane (59 capacity) and leaves SRIOV/ReBAR/ECC value writes to the opt-in host arms; readback remains the per-boot verdict)".to_string();
             falcgen::synth::preset_ga102_aon()
         }
         Some("pivot") => {
@@ -1037,15 +1039,15 @@ fn manifest_text(
         }
         ("ga102", _) => {
             if gate_desc.starts_with("aon-all") {
-                m.push_str("    - GA102 default 38-write PLM-only AON golden: 10 core PLM gates (FEAT_PLM/FEAT_PLM_0, XVE C/D4/ED0/D0, XVE_B/fe4/D8/ff4) + 28 AON completeness/research PLM gates (FEAT 0x823b00, XP3G_PHY 0x8e1b0..ec, PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4); all writes are PLM gates <- 0xffffffff
+                m.push_str("    - GA102 default 44-write PLM-only AON golden: 10 core PLM gates (FEAT_PLM/FEAT_PLM_0, XVE C/D4/ED0/D0, XVE_B/fe4/D8/ff4) + 34 AON completeness/research PLM gates (FEAT tail 0x823b00..1c incl. 0x823b04 GFX_SPEED_SELECT, 0x823b08 KFUSE, 0x823b0c+0x823b10 GPC reshift, 0x823b18 MEMQUAL, 0x823b1c SECURITY_MONITOR (0x823b14 stock-open omitted), XP3G_PHY 0x8e1b0..ec, PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4); all writes are PLM gates <- 0xffffffff
 ");
                 m.push_str("    - no non-PLM value writes in the payload (#686): SS0/SS1 and Quadro are host-written behind the opened FEAT_PLM (so quadro=false / \tx-no-quadro.txt is authoritative), and the former PBUS witness 0x1480=0xc0de7778 was dropped
 ");
                 m.push_str("    - value writes remain opt-in: no SRIOV/ARI unhide (0x8871c), no TotalVFs (0x88ce4), no ReBAR cap CFG_DCC (0x88dcc), no ECC overrides, no row-remap value (0x823824); MSI-X needs no payload
 ");
-                m.push_str("    - expected execution proof: all 38 PLM gates read back (0xffffffff, except 0x823b00 reads 0x00004bff with upper source-enable mask preserved); SS0/SS1/Quadro read back after the host selector phase; post-FLR survival is the AON verdict
+                m.push_str("    - expected execution proof: all 44 PLM gates read back (0xffffffff, except 0x823b00 reads 0x00004bff with upper source-enable mask preserved); SS0/SS1/Quadro read back after the host selector phase; post-FLR survival is the AON verdict
 ");
-                m.push_str("    - historical reference: #660 silicon-verified the superseded 42-write image 136f4a1d... (witness 0xc0de7778, 40/42 exact readback; 0x8e1dc XP3G_PHY closed in-OS after Windows init); the 38-write PLM-only chain awaits its own readback
+                m.push_str("    - historical reference: #660 silicon-verified the superseded 42-write image 136f4a1d... (witness 0xc0de7778, 40/42 exact readback; 0x8e1dc XP3G_PHY closed in-OS after Windows init); the 44-write PLM-only chain awaits its own readback
 ");
             } else {
                 m.push_str("    - GA10x verdict is the wait-PLM flip; SS0=0x88888888 / SS1 low nibble 8 are HOST-side writes after the flip\n");
