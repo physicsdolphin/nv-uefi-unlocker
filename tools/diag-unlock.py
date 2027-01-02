@@ -1188,6 +1188,7 @@ INVENTORY_FAMILIES = [
 # from INVENTORY_FAMILIES so the IN-SCOPE verdict keeps meaning "unlock
 # transaction family".
 OUT_OF_SCOPE_FAMILIES = [
+    ((0x1D80, 0x1DFF), "volta (GV100 TITAN V/V100)"),
     ((0x2300, 0x23FF), "hopper (GH100 H100/H200)"),
 ]
 
@@ -5255,6 +5256,12 @@ def report(bar, tag="", devpath=None):
         print("  VERDICT: family recognized - Pascal/10-series scan only "
               "(no FEAT SS0/SS1/OVR unlock path; VBIOS DEVINIT/VDE research track)")
         return None
+    if fam == "volta":
+        print_core_debug_block(bar)
+        volta_scan(bar)
+        print("  VERDICT: family recognized - Volta GV100 read-only scan only "
+              "(no FEAT SS0/SS1/OVR unlock path)")
+        return None
     if regs is None:
         print(f"  VERDICT: family recognized - FEAT addresses not mapped for this family (diagnosis only)")
         print_topology(bar, boot0, fam)
@@ -9124,6 +9131,184 @@ def build_pascal_tpc_matrix(die, status, gpc_disable_mask, opt_tpc_defective):
         "gpc_disabled_tpcs": gpc_disabled_tpcs,
         "unknown_prot_tpcs": unknown_prot_tpcs,
     }
+
+
+VOLTA_DIES = [
+    {"name": "GV100", "die_id": 0x140, "widths": (7,) * 6, "sm_per_tpc": 2},
+]
+
+VOLTA_KEY_ROWS = [
+    ("PMC_BOOT_0", 0x0000_0000),
+    ("PMC_BOOT_42", 0x0000_0A00),
+    ("PMC_ENABLE", 0x0000_0200),
+    ("PTOP_SCAL_GPCS", 0x0002_2430),
+    ("PTOP_SCAL_TPC_PER_GPC", 0x0002_2434),
+    ("PTOP_SCAL_FBPS", 0x0002_2438),
+    ("PTOP_LTC_PER_FBP", 0x0002_2450),
+    ("PTOP_LTCS", 0x0002_2454),
+    ("RING_ENUM_SYS", 0x0012_0070),
+    ("RING_ENUM_FBP", 0x0012_0074),
+    ("RING_ENUM_GPC", 0x0012_0078),
+    ("RING_ENUM_LTC", 0x0012_006C),
+    ("RING_PRIV_LEVEL_MASK", 0x0012_00A4),
+    ("GR_TOPO", 0x0040_9604),
+    ("FECS_OVR_PLM_409650", 0x0040_9650),
+    ("GR_409664_RAW", 0x0040_9664),
+    ("GR_409668_RAW", 0x0040_9668),
+    ("GR_40966C_RAW", 0x0040_966C),
+    ("GR_409670_RAW", 0x0040_9670),
+    ("FBHUB_100B18", 0x0010_0B18),
+    ("LMR_100CE0", 0x0010_0CE0),
+    ("TSTG_INFO_1", 0x0014_058C),
+    ("GA10X_FEAT_PLM", 0x0082_3804),
+]
+
+
+def volta_die_by_boot0(boot0):
+    die_id = (boot0 >> 20) & 0xFFF
+    for d in VOLTA_DIES:
+        if d["die_id"] == die_id:
+            return d
+    return None
+
+
+def build_volta_tpc_matrix(die, status, gpc_disable_mask):
+    """Build the read-only Volta GPC x TPC matrix from STATUS_OPT_TPC_GPC."""
+    if not _reg_readable(gpc_disable_mask):
+        return None
+    widths = die["widths"]
+    sm_per_tpc = die["sm_per_tpc"]
+    full_tpc = sum(widths)
+    max_w = max(widths)
+    lines = ["        " + "  ".join(f"TPC{t}" for t in range(max_w)) + "   active"]
+    active_tpcs = 0
+    bad_gpcs = 0
+    fuse_off_tpcs = 0
+    gpc_disabled_tpcs = 0
+    for g, width in enumerate(widths):
+        if (gpc_disable_mask >> g) & 1:
+            gpc_disabled_tpcs += width
+            cells = " ".join("[OFF]" for _ in range(width))
+            lines.append(f"  GPC{g}  {cells}   0 TPC / 0 SM (GPC disabled)")
+            continue
+        raw = status[g] if g < len(status) else 0xFFFF_FFFF
+        if not _reg_readable(raw):
+            bad_gpcs += 1
+            cells = " ".join("[?? ]" for _ in range(width))
+            lines.append(f"  GPC{g}  {cells}   unreadable")
+            continue
+        gpc_on = 0
+        row_cells = []
+        for t in range(width):
+            if (raw >> t) & 1:
+                fuse_off_tpcs += 1
+                row_cells.append("[OFF]")
+            else:
+                gpc_on += 1
+                row_cells.append("[ ON]")
+        active_tpcs += gpc_on
+        lines.append(
+            f"  GPC{g}  " + " ".join(row_cells)
+            + f"   {gpc_on} TPC / {gpc_on * sm_per_tpc} SM"
+        )
+    width_txt = (str(widths[0]) if len(set(widths)) == 1
+                 else "/".join(str(w) for w in widths))
+    lines.append(
+        f"  total: {active_tpcs}/{full_tpc} TPC active = "
+        f"{active_tpcs * sm_per_tpc}/{full_tpc * sm_per_tpc} SM "
+        f"({die['name']}: {len(widths)} GPC x {width_txt} TPC x {sm_per_tpc} SM; "
+        f"1 TPC = {sm_per_tpc} SM)"
+    )
+    cuts = f"  cuts: {fuse_off_tpcs} fuse/OFF"
+    if gpc_disabled_tpcs:
+        cuts += f", {gpc_disabled_tpcs} TPC in GPC-disabled rows"
+    lines.append(cuts)
+    return {
+        "lines": lines,
+        "stat_gpc_bad": False,
+        "active_tpcs": active_tpcs,
+        "active_sms": active_tpcs * sm_per_tpc,
+        "bad_gpcs": bad_gpcs,
+        "fuse_off_tpcs": fuse_off_tpcs,
+        "gpc_disabled_tpcs": gpc_disabled_tpcs,
+    }
+
+
+def refuse_volta_write_flags(reapply, fuserows):
+    """Refuse --reapply / --fuserows on Volta (matches ssdiag refusal wording)."""
+    rc = 0
+    if reapply:
+        print(f"{red('reapply REFUSED')}: Volta has no FEAT SS0/SS1 override track; "
+              "--reapply performs no write")
+        rc = 1
+    if fuserows is not None:
+        print(f"{red('fuserows REFUSED')}: Volta scan is read-only; "
+              "--fuserows is not enabled for Volta")
+        rc = 1
+    return rc
+
+
+def volta_scan(bar):
+    """Read-only Volta (GV100) scan: key registers, topology/FBP status,
+    6x7 TPC matrix, and GR_GPC_WINDOW cross-check. Zero writes, no PDI/SFK reads."""
+    boot0 = bar.rd(0)
+    die_id = (boot0 >> 20) & 0xFFF
+    die = volta_die_by_boot0(boot0)
+    die_name = die["name"] if die else f"die-0x{die_id:03x}"
+    print(f"--- Volta read-only scan (PMC_BOOT_0={hx32(boot0)} "
+          f"die=0x{die_id:03x} {die_name}) ---")
+    if die:
+        widths = die["widths"]
+        sm_per_tpc = die["sm_per_tpc"]
+        full_tpc = sum(widths)
+        print(f"  VOLTA DIE {die['name']}: {len(widths)} GPC x {widths[0]} TPC x "
+              f"{sm_per_tpc} SM = {full_tpc} TPC / {full_tpc * sm_per_tpc} SM full die")
+    else:
+        print(f"  VOLTA DIE: die 0x{die_id:03x} not in GV100 table; raw readback below")
+
+    print("  --- Volta key registers (BAR0; read-only) ---")
+    for name, off in VOLTA_KEY_ROWS:
+        v = bar.rd(off)
+        notes = []
+        b = pascal_badf_tag(v)
+        if b:
+            notes.append(b)
+        elif name == "GR_TOPO":
+            notes.append(f"gpc={v & 0x1F} rop={(v >> 16) & 0x1F} fbio={(v >> 24) & 0xFF}")
+        elif name == "GR_409664_RAW":
+            notes.append("raw only; no Turing SS0 claim")
+        elif name in ("FECS_OVR_PLM_409650", "RING_PRIV_LEVEL_MASK"):
+            notes.append(_pascal_plm_note(v))
+        elif name == "TSTG_INFO_1":
+            notes.append(f"slice={v & 0xFFFF}KiB x {(v >> 16) & 0x1F} slices")
+        note_s = (" [" + "; ".join(notes) + "]") if notes else ""
+        print(f"  {name:<26} {off:#010x} = {hx32(v)}{note_s}")
+
+    print("  --- Volta topology status (read-only; STATUS bit=1 disabled/absent) ---")
+    status_opt_gpc = bar.rd(0x0002_1C1C)
+    print(f"  {'STATUS_OPT_GPC':<26} 0x00021c1c = {_pascal_val(status_opt_gpc)}")
+    status_tpc_gpc = [bar.rd(0x0002_1C38 + 4 * i) for i in range(6)]
+    print("  STATUS_OPT_TPC_GPC[0..5]: " + " ".join(_pascal_val(v) for v in status_tpc_gpc))
+    fbp_vals = [bar.rd(0x0002_1D70 + 4 * i) for i in range(8)]
+    print("  STATUS_OPT_ROP_L2_FBP[0..7]: " + " ".join(_pascal_val(v) for v in fbp_vals))
+
+    if die:
+        matrix = build_volta_tpc_matrix(die, status_tpc_gpc, status_opt_gpc)
+        if matrix is None:
+            print("  --- Volta core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---")
+        else:
+            print("  --- Volta core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---")
+            for line in matrix["lines"]:
+                print(line)
+
+    print("  --- Volta GR_GPC_WINDOW (0x502608/14/18, stride 0x8000; read-only) ---")
+    for g in range(6):
+        base = 0x0050_0000 + g * 0x8000
+        u = bar.rd(base + 0x2608)
+        rs = bar.rd(base + 0x2614)
+        idx = bar.rd(base + 0x2618)
+        print(f"  GPC{g}: UNITS={_pascal_val(u)} RED_SWITCH={_pascal_val(rs)} MYINDEX={_pascal_val(idx)}")
+    print("  note: Volta has no FEAT SS0/SS1/OVR unlock track; PDI/SFK and FUSEWDATA are never read")
 
 
 def pascal_scan(bar):
@@ -17834,6 +18019,9 @@ def main():
                 if fuserows is not None:
                     print(f"{red('fuserows REFUSED')}: Maxwell scan is read-only; "
                           "--fuserows is not enabled for Maxwell")
+                    rc = 1
+            elif fam0 == "volta":
+                if refuse_volta_write_flags(args.reapply, fuserows):
                     rc = 1
                 window_hits = []
                 if args.fuse_window:

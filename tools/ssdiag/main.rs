@@ -1833,7 +1833,8 @@ fn family_verdict_by_devid(devid: u16) -> (&'static str, bool) {
         0x2200..=0x223F => ("ga102 (Ampere)", true),
         0x1E02..=0x1F80 => ("tu10x (Turing)", true),
         0x1F81..=0x1FFF | 0x2182..=0x21D1 => ("tu11x (Turing TU116/117)", true),
-        // Recognized read-only family (H100/H200 GH100); no unlock route.
+        // Recognized read-only families; no unlock route.
+        0x1D80..=0x1DFF => ("volta (GV100 TITAN V/V100)", false),
         0x2300..=0x23FF => ("hopper (GH100 H100/H200)", false),
         _ => ("outside the tu10x/ga10x/ad10x families", false),
     }
@@ -12857,6 +12858,10 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         dump_pascal(rd);
         return;
     }
+    if fam == "volta" {
+        dump_volta(rd);
+        return;
+    }
     // PSTRAPS decode (loader sample.rs fields, NvStrapsReBar-verified)
     let s0 = rd(0x0010_1000);
     let s1 = rd(0x0010_100C);
@@ -17123,6 +17128,24 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                     );
                     rc = 1;
                 }
+            } else if fam_name == "volta" {
+                println!(
+                    "VERDICT [volta]: read-only GV100 scan only - no FEAT SS/OVR unlock track"
+                );
+                if reapply {
+                    println!(
+                        "{}: Volta has no FEAT SS0/SS1 override track; --reapply performs no write",
+                        red("reapply REFUSED")
+                    );
+                    rc = 1;
+                }
+                if fuserows.is_some() {
+                    println!(
+                        "{}: Volta scan is read-only; --fuserows is not enabled for Volta",
+                        red("fuserows REFUSED")
+                    );
+                    rc = 1;
+                }
             } else if !pascal_verdict_last {
                 println!(
                     "VERDICT [{fam_name}]: family recognized - FEAT addresses not mapped for this family (diagnosis only)"
@@ -18345,6 +18368,236 @@ fn build_pascal_tpc_matrix(
         gpc_disabled_tpcs,
         unknown_prot_tpcs,
     }
+}
+
+const VOLTA_DIES: [PascalDie; 1] = [PascalDie {
+    name: "GV100",
+    die_id: 0x140,
+    widths: &[7, 7, 7, 7, 7, 7],
+    sm_per_tpc: 2,
+}];
+
+const VOLTA_KEY_ROWS: [(&str, u32); 23] = [
+    ("PMC_BOOT_0", 0x0000_0000),
+    ("PMC_BOOT_42", 0x0000_0A00),
+    ("PMC_ENABLE", 0x0000_0200),
+    ("PTOP_SCAL_GPCS", 0x0002_2430),
+    ("PTOP_SCAL_TPC_PER_GPC", 0x0002_2434),
+    ("PTOP_SCAL_FBPS", 0x0002_2438),
+    ("PTOP_LTC_PER_FBP", 0x0002_2450),
+    ("PTOP_LTCS", 0x0002_2454),
+    ("RING_ENUM_SYS", 0x0012_0070),
+    ("RING_ENUM_FBP", 0x0012_0074),
+    ("RING_ENUM_GPC", 0x0012_0078),
+    ("RING_ENUM_LTC", 0x0012_006C),
+    ("RING_PRIV_LEVEL_MASK", 0x0012_00A4),
+    ("GR_TOPO", 0x0040_9604),
+    ("FECS_OVR_PLM_409650", 0x0040_9650),
+    ("GR_409664_RAW", 0x0040_9664),
+    ("GR_409668_RAW", 0x0040_9668),
+    ("GR_40966C_RAW", 0x0040_966C),
+    ("GR_409670_RAW", 0x0040_9670),
+    ("FBHUB_100B18", 0x0010_0B18),
+    ("LMR_100CE0", 0x0010_0CE0),
+    ("TSTG_INFO_1", 0x0014_058C),
+    ("GA10X_FEAT_PLM", 0x0082_3804),
+];
+
+fn volta_die_by_boot0(boot0: u32) -> Option<PascalDie> {
+    let die_id = (boot0 >> 20) & 0xfff;
+    VOLTA_DIES.iter().copied().find(|d| d.die_id == die_id)
+}
+
+#[allow(dead_code)]
+struct VoltaTpcMatrix {
+    lines: Vec<String>,
+    stat_gpc_bad: bool,
+    active_tpcs: usize,
+    active_sms: usize,
+    bad_gpcs: usize,
+    fuse_off_tpcs: usize,
+    gpc_disabled_tpcs: usize,
+}
+
+fn build_volta_tpc_matrix(
+    die: PascalDie,
+    status: &[u32],
+    gpc_disable_mask: u32,
+) -> VoltaTpcMatrix {
+    if !reg_readable(gpc_disable_mask) {
+        return VoltaTpcMatrix {
+            lines: Vec::new(),
+            stat_gpc_bad: true,
+            active_tpcs: 0,
+            active_sms: 0,
+            bad_gpcs: 0,
+            fuse_off_tpcs: 0,
+            gpc_disabled_tpcs: 0,
+        };
+    }
+    let full_tpc: usize = die.widths.iter().map(|&w| w as usize).sum();
+    let max_w = die.widths.iter().copied().max().unwrap_or(0) as usize;
+    let hdr = (0..max_w)
+        .map(|t| format!("TPC{t}"))
+        .collect::<Vec<_>>()
+        .join("  ");
+    let mut lines = vec![format!("        {hdr}   active")];
+    let mut active_tpcs = 0usize;
+    let mut bad_gpcs = 0usize;
+    let mut fuse_off_tpcs = 0usize;
+    let mut gpc_disabled_tpcs = 0usize;
+    let sm_per_tpc = die.sm_per_tpc as usize;
+    for (g, &w_u8) in die.widths.iter().enumerate() {
+        let width = w_u8 as usize;
+        if (gpc_disable_mask >> g) & 1 != 0 {
+            gpc_disabled_tpcs += width;
+            let cells = (0..width).map(|_| "[OFF]").collect::<Vec<_>>().join(" ");
+            lines.push(format!("  GPC{g}  {cells}   0 TPC / 0 SM (GPC disabled)"));
+            continue;
+        }
+        let raw = status.get(g).copied().unwrap_or(0xFFFF_FFFF);
+        if !reg_readable(raw) {
+            bad_gpcs += 1;
+            let cells = (0..width).map(|_| "[?? ]").collect::<Vec<_>>().join(" ");
+            lines.push(format!("  GPC{g}  {cells}   unreadable"));
+            continue;
+        }
+        let mut gpc_on = 0usize;
+        let mut row_cells = Vec::with_capacity(width);
+        for t in 0..width {
+            if (raw >> t) & 1 != 0 {
+                fuse_off_tpcs += 1;
+                row_cells.push("[OFF]");
+            } else {
+                gpc_on += 1;
+                row_cells.push("[ ON]");
+            }
+        }
+        active_tpcs += gpc_on;
+        lines.push(format!(
+            "  GPC{g}  {}   {gpc_on} TPC / {} SM",
+            row_cells.join(" "),
+            gpc_on * sm_per_tpc
+        ));
+    }
+    lines.push(format!(
+        "  total: {active_tpcs}/{full_tpc} TPC active = {}/{} SM ({}: {} GPC x {} TPC x {} SM; 1 TPC = {} SM)",
+        active_tpcs * sm_per_tpc,
+        full_tpc * sm_per_tpc,
+        die.name,
+        die.widths.len(),
+        die.widths[0],
+        sm_per_tpc,
+        sm_per_tpc
+    ));
+    let mut cuts = format!("  cuts: {fuse_off_tpcs} fuse/OFF");
+    if gpc_disabled_tpcs > 0 {
+        cuts.push_str(&format!(", {gpc_disabled_tpcs} TPC in GPC-disabled rows"));
+    }
+    lines.push(cuts);
+    VoltaTpcMatrix {
+        lines,
+        stat_gpc_bad: false,
+        active_tpcs,
+        active_sms: active_tpcs * sm_per_tpc,
+        bad_gpcs,
+        fuse_off_tpcs,
+        gpc_disabled_tpcs,
+    }
+}
+
+/// Read-only Volta (GV100) scan: key registers, topology/FBP status, 6x7 TPC
+/// matrix, and GR_GPC_WINDOW cross-check. Zero writes, no PDI/SFK reads.
+fn dump_volta(rd: &dyn Fn(u32) -> u32) {
+    let boot0 = rd(0);
+    let die_id = (boot0 >> 20) & 0xfff;
+    let die = volta_die_by_boot0(boot0);
+    let die_name = die
+        .map(|d| d.name.to_string())
+        .unwrap_or_else(|| format!("die-0x{die_id:03x}"));
+    println!(
+        "--- Volta read-only scan (PMC_BOOT_0={} die=0x{die_id:03x} {die_name}) ---",
+        hx32(boot0)
+    );
+    if let Some(d) = die {
+        let full_tpc: usize = d.widths.iter().map(|&w| w as usize).sum();
+        println!(
+            "  VOLTA DIE {}: {} GPC x {} TPC x {} SM = {full_tpc} TPC / {} SM full die",
+            d.name,
+            d.widths.len(),
+            d.widths[0],
+            d.sm_per_tpc,
+            full_tpc * (d.sm_per_tpc as usize)
+        );
+    } else {
+        println!("  VOLTA DIE: die 0x{die_id:03x} not in GV100 table; raw readback below");
+    }
+    println!("  --- Volta key registers (BAR0; read-only) ---");
+    for (name, off) in VOLTA_KEY_ROWS {
+        let v = rd(off);
+        let note = if let Some(b) = pascal_badf_tag(v) {
+            format!(" [{b}]")
+        } else if name == "GR_TOPO" {
+            format!(
+                " [gpc={} rop={} fbio={}]",
+                v & 0x1f,
+                (v >> 16) & 0x1f,
+                (v >> 24) & 0xff
+            )
+        } else if name == "GR_409664_RAW" {
+            " [raw only; no Turing SS0 claim]".to_string()
+        } else if name == "FECS_OVR_PLM_409650" || name == "RING_PRIV_LEVEL_MASK" {
+            format!(" [{}]", pascal_plm_note(v))
+        } else if name == "TSTG_INFO_1" {
+            format!(" [slice={}KiB x {} slices]", v & 0xffff, (v >> 16) & 0x1f)
+        } else {
+            String::new()
+        };
+        println!("  {name:<26} {off:#010x} = {}{note}", hx32(v));
+    }
+    println!("  --- Volta topology status (read-only; STATUS bit=1 disabled/absent) ---");
+    let status_opt_gpc = rd(0x0002_1C1C);
+    println!("  {:<26} 0x00021c1c = {}", "STATUS_OPT_GPC", pascal_val(status_opt_gpc));
+    let status_tpc_gpc: Vec<u32> = (0..6u32).map(|i| rd(0x0002_1C38 + 4 * i)).collect();
+    let tpc_cells = status_tpc_gpc
+        .iter()
+        .map(|&v| pascal_val(v))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!("  STATUS_OPT_TPC_GPC[0..5]: {tpc_cells}");
+    let fbp_vals: Vec<u32> = (0..8u32).map(|i| rd(0x0002_1D70 + 4 * i)).collect();
+    let fbp_cells = fbp_vals
+        .iter()
+        .map(|&v| pascal_val(v))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!("  STATUS_OPT_ROP_L2_FBP[0..7]: {fbp_cells}");
+
+    if let Some(d) = die {
+        let m = build_volta_tpc_matrix(d, &status_tpc_gpc, status_opt_gpc);
+        if m.stat_gpc_bad {
+            println!("  --- Volta core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---");
+        } else {
+            println!("  --- Volta core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---");
+            for line in &m.lines {
+                println!("{line}");
+            }
+        }
+    }
+    println!("  --- Volta GR_GPC_WINDOW (0x502608/14/18, stride 0x8000; read-only) ---");
+    for g in 0..6u32 {
+        let base = 0x0050_0000 + g * 0x8000;
+        let u = rd(base + 0x2608);
+        let rs = rd(base + 0x2614);
+        let idx = rd(base + 0x2618);
+        println!(
+            "  GPC{g}: UNITS={} RED_SWITCH={} MYINDEX={}",
+            pascal_val(u),
+            pascal_val(rs),
+            pascal_val(idx)
+        );
+    }
+    println!("  note: Volta has no FEAT SS0/SS1/OVR unlock track; PDI/SFK and FUSEWDATA are never read");
 }
 
 /// Read-only Pascal/10-series scan: key blocks, topology/OPT state, GPCCS
@@ -23933,6 +24186,81 @@ mod tests {
         let m = build_pascal_tpc_matrix(gp102, &[0; 6], 0xbadf_5040, 0);
         assert!(m.stat_gpc_bad);
         assert!(m.lines.is_empty());
+    }
+
+    #[test]
+    fn family_verdict_recognizes_volta_and_hopper_out_of_scope() {
+        let cases = [
+            (0x1D81u16, "volta (GV100 TITAN V/V100)", false),
+            (0x1DB1u16, "volta (GV100 TITAN V/V100)", false),
+            (0x2335u16, "hopper (GH100 H100/H200)", false),
+            (0x1E01u16, "outside the tu10x/ga10x/ad10x families", false),
+            (0x21D2u16, "outside the tu10x/ga10x/ad10x families", false),
+        ];
+        for (devid, fam, in_scope) in cases {
+            assert_eq!(family_verdict_by_devid(devid), (fam, in_scope), "devid={devid:#06x}");
+        }
+    }
+
+    #[test]
+    fn volta_tpc_matrix_matches_titanv_and_v100_field_cards() {
+        let gv100 = volta_die_by_boot0(0x1400_00a1).unwrap();
+        assert_eq!(gv100.name, "GV100");
+        assert_eq!(gv100.widths.iter().map(|&w| w as usize).sum::<usize>(), 42);
+        assert_eq!(gv100.sm_per_tpc, 2);
+
+        // PR #649 4-card GV100 baselines: all 40/42 TPC = 80/84 SM
+        let field_vectors: [(&str, [u32; 6]); 4] = [
+            ("TITAN V #0", [0x01, 0x00, 0x00, 0x40, 0x00, 0x00]),
+            ("TITAN V #1", [0x00, 0x00, 0x00, 0x01, 0x00, 0x01]),
+            ("V100-SXM2 #0", [0x00, 0x00, 0x00, 0x02, 0x00, 0x40]),
+            ("V100-SXM2 #1", [0x00, 0x00, 0x00, 0x01, 0x00, 0x01]),
+        ];
+        for (label, status) in field_vectors {
+            let m = build_volta_tpc_matrix(gv100, &status, 0);
+            assert!(!m.stat_gpc_bad, "{label}");
+            assert_eq!((m.active_tpcs, m.active_sms, m.fuse_off_tpcs), (40, 80, 2), "{label}");
+            assert_eq!(m.gpc_disabled_tpcs, 0, "{label}");
+        }
+
+        let m_dis = build_volta_tpc_matrix(gv100, &[0; 6], 0x04);
+        assert_eq!((m_dis.active_tpcs, m_dis.active_sms, m_dis.gpc_disabled_tpcs), (35, 70, 7));
+
+        let m_bad_tpc = build_volta_tpc_matrix(gv100, &[0xbadf_1100, 0, 0, 0, 0, 0], 0);
+        assert_eq!((m_bad_tpc.bad_gpcs, m_bad_tpc.active_tpcs), (1, 35));
+
+        let m_bad_gpc = build_volta_tpc_matrix(gv100, &[0; 6], 0xbadf_5040);
+        assert!(m_bad_gpc.stat_gpc_bad);
+        assert!(m_bad_gpc.lines.is_empty());
+    }
+
+    #[test]
+    fn volta_dump_is_read_only_and_reads_8_fbps() {
+        use std::cell::RefCell;
+        let reads: RefCell<Vec<u32>> = RefCell::new(Vec::new());
+        let rd = |off: u32| -> u32 {
+            reads.borrow_mut().push(off);
+            match off {
+                0x0000_0000 => 0x1400_00a1,
+                0x0012_006C => 0x0000_000C,
+                0x0040_9604 => 0x1008_0006,
+                0x0040_9664 => 0x0000_0111,
+                0x0002_1C44 => 0x0000_0002,
+                0x0002_1C4C => 0x0000_0040,
+                0x0002_1D88 | 0x0002_1D8C => 0x0000_0003,
+                0x0010_0CE0 => 0x0000_0308,
+                _ => 0,
+            }
+        };
+        dump_volta(&rd);
+        let r = reads.borrow();
+        assert!(r.contains(&0x0012_006C)); // RING_ENUM_LTC
+        assert!(!r.contains(&0x0012_007C)); // wrong offset must not be read
+        assert!(r.contains(&0x0002_1D88));
+        assert!(r.contains(&0x0002_1D8C));
+        assert!(!r.contains(&0x0002_100C)); // never reads FUSEWDATA
+        assert!(!r.contains(&0x0002_1210)); // never reads SFK/PDI
+        assert!(!r.contains(&0x0002_1344));
     }
 
     #[test]
