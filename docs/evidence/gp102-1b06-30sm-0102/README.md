@@ -27,6 +27,32 @@ Stock scan: [`fuse-scan-stock.txt`](fuse-scan-stock.txt).
 
 *Same card, same session. The left window was opened at 30 SM and kept open after switching back to 28 SM.*
 
+## GPC map
+
+Drawn by `build_pascal_tpc_matrix` in `tools/diag-unlock.py` from the logged register values ([`gpc-map.txt`](gpc-map.txt)).
+
+```text
+28 SM (stock)
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON]   4 TPC / 4 SM
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON]   4 TPC / 4 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 28/30 TPC active = 28/30 SM (GP102: 6 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
+
+30 SM (unlocked)
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 30/30 TPC active = 30/30 SM (GP102: 6 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
+```
+
 ROPs and L2 do not change, because on Pascal they belong to the memory partitions. This card has 11 of 12 memory channels populated.
 
 ## An early card still needs the zero-sense
@@ -111,7 +137,17 @@ row does not show how much of its gain comes from the unlock.
 
 **Overclocking limits at 30 SM:** two runs with memory at about +500 (1501 MHz in GPU-Z) and the core peaking at 2050 MHz failed, and so did
 core +125 with memory +400. Both stock-clock runs and core +75 with memory +400 passed. The failures do not separate the core from the
-memory, and overclocking at 28 SM was not tested for comparison.
+memory.
+
+The owner reports these limits for the card. They come from the owner's own overclocking and are not in the logs:
+
+| Cores | Highest stable core clock | Power limit |
+|---|---|---|
+| 28 SM | 2088 MHz | not stated |
+| 30 SM | 1987 to 2000 MHz | 300 W |
+
+Since 300 W did not raise the limit at 30 SM, the two extra TPCs may clock slightly lower than the rest. In pure compute, 30 SM at
+2000 MHz is still about 2.6% ahead of 28 SM at 2088 MHz.
 
 ## Problems seen, useful for anyone building this into a tool
 
@@ -144,6 +180,7 @@ memory, and overclocking at 28 SM was not tested for comparison.
 | File | Content |
 |---|---|
 | [`windows-runs.txt`](windows-runs.txt) | Tool log of every run, including the failed step |
+| [`gpc-map.txt`](gpc-map.txt) | GPC map at 28 and 30 SM |
 | [`fuse-scan-stock.txt`](fuse-scan-stock.txt) | Stock fuse reads |
 | [`full-load-30sm.txt`](full-load-30sm.txt) | Full-load check and shadow values at 30 SM |
 | [`bench-windows.txt`](bench-windows.txt) | Compute benchmark |
