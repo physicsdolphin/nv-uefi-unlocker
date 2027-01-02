@@ -813,6 +813,56 @@ class TopologyTests(unittest.TestCase):
         self.assertIn("slot1(GPC2):", out2)
         self.assertNotIn("slot2(GPC", out2)
 
+    def test_gr_plan_ampere_ga104_uses_dense_8000_stride_and_pes_per_physical_gpc(self):
+        mod = self.mod
+        # GA104 2487 (6 GPC x 4 TPC, GPC0/1 disabled -> active GPC2..5)
+        regs = {
+            0x0000_0000: 0xB740_00A1,
+            mod.AMPADA_STATUS_OPT_GPC: 0x0000_0043,
+            0x0082_0C40: 0x31,
+            0x0082_0C44: 0x31,
+            0x0082_0C48: 0x30,
+            0x0082_0C4C: 0x30,
+            0x0082_0DC4: 4,
+            0x0082_0DC8: 4,
+            0x0082_0DCC: 4,
+            0x0082_0DD0: 4,
+            mod.GR_PLAN_GATE_OFF: 0x8000_0000,
+            mod.GR_PLAN_GATE_OFF + 0x8000: 0x8000_0000,
+            mod.GR_PLAN_GATE_OFF + 0x10000: 0x8000_0000,
+            mod.GR_PLAN_GATE_OFF + 0x18000: 0x8000_0000,
+            mod.GR_PLAN_UNITS_OFF: 0x0044_0003,
+            mod.GR_PLAN_UNITS_OFF + 0x8000: 0x0044_0003,
+            mod.GR_PLAN_UNITS_OFF + 0x10000: 0x0044_0004,
+            mod.GR_PLAN_UNITS_OFF + 0x18000: 0x0044_0004,
+            0x0050_0480: 0x9F80_0000,
+            0x0050_8480: 0x9B60_0000,
+            0x0051_0480: 0x0B60_0000,
+            0x0051_8480: 0xA360_0000,
+            0x0052_0420: 0xBADF_2024,
+            0x0052_2608: 0xBADF_2024,
+        }
+        out = capture_print(mod.dump_gr_plan, FakeBar(regs), "ampere")
+        self.assertIn("Ampere GA10x dense 0x8000 stride", out)
+        self.assertIn("active_mask=0x3c active=4/6", out)
+        self.assertIn("slot0(GPC2): UNITS 0x00502608=0x00440003 tpc=3  "
+                      "STATUS_TPC 0x00820c40=0x00000031  PES 0x00820dc4=0x00000004", out)
+        self.assertIn("slot1(GPC3): UNITS 0x0050a608=0x00440003 tpc=3  "
+                      "STATUS_TPC 0x00820c44=0x00000031  PES 0x00820dc8=0x00000004", out)
+        self.assertIn("slot2(GPC4): UNITS 0x00512608=0x00440004 tpc=4  "
+                      "STATUS_TPC 0x00820c48=0x00000030  PES 0x00820dcc=0x00000004", out)
+        self.assertIn("slot3(GPC5): UNITS 0x0051a608=0x00440004 tpc=4  "
+                      "STATUS_TPC 0x00820c4c=0x00000030  PES 0x00820dd0=0x00000004", out)
+        self.assertNotIn("slot4(GPC", out)
+        self.assertIn("cols = dense unit0..3", out)
+        self.assertIn("00502608 00440003 00440003 00440004 00440004", out)
+        self.assertIn("00500480 9f800000 9b600000 0b600000 a3600000", out)
+
+        # GA100 (0x170) stays on the conservative legacy 0x10000 sweep.
+        ga100_regs = {0x0000_0000: 0x1700_00A1, mod.GR_PLAN_UNITS_OFF: 0x0044_0008}
+        out_ga100 = capture_print(mod.dump_gr_plan, FakeBar(ga100_regs), "ampere")
+        self.assertIn("stride 0x10000; legacy Ampere layout", out_ga100)
+
     def test_gr_plan_ada_dense_covers_all_12_gpcs(self):
         mod = self.mod
         regs = {

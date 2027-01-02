@@ -9146,19 +9146,32 @@ fn blackwell_gr_plan_cols(rd: &dyn Fn(u32) -> u32) -> Vec<(usize, usize)> {
     cols
 }
 
+/// Consumer Ampere GA10x dies (`GA102`/`GA103`/`GA104`/`GA106`/`GA107`) whose
+/// per-GPC GR windows are field-proven 0x8000 dense over active GPCs (GA104
+/// 10de:2487 live readback: 0x500420/0x508420/0x510420/0x518420 gate=0x80000000
+/// and 4 distinct 0x500480+0x8000*unit values, 0x520420=0xbadf2024; corroborated
+/// by archived GA102 #421/#553/#596, GA104 #482/#589 and GA107 #593 captures).
+/// GA100 (0x170) stays on the legacy 0x10000 sweep until measured directly.
+fn is_ga10x_consumer_die(boot0: u32) -> bool {
+    if boot0 == 0 || boot0 == 0xFFFF_FFFF || badf_bucket(boot0).is_some() {
+        return false;
+    }
+    matches!((boot0 >> 20) & 0xfff, 0xB72 | 0xB73 | 0xB74 | 0xB76 | 0xB77)
+}
+
 /// Read-only PGRAPH planning-plane per-slot sweep. Nothing is written; see
 /// the block comment above the tables for provenance.
 ///
-/// Turing and Ada use 0x8000 dense GR windows over the active GPCs (same
-/// index as GR_GPC_WINDOW), with dense units mapped to physical GPCs via
-/// STATUS_OPT_GPC. The 621 gsp_ga10x image has a 12-slot Ada capture variant
-/// advancing the window base by 0x8000 (c.lui a5,8 at FO 0x61181a) alongside
-/// the 8-slot 0x10000 variant the offsets were extracted from (~0x6126xx,
-/// a trace-only register-capture loop). Field proof on AD107: a 0x10000 sweep
-/// reads 0x502608 (GPC0), 0x512608 (dense unit2 = GPC2) and 0x522608 (dense
-/// unit4 beyond 3 active GPCs = floorswept), exactly the TU106 aliasing.
-/// Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
-/// its stride. Blackwell GB20x uses the 0x10000 window stride with dense
+/// Turing, consumer Ampere (GA10x), and Ada use 0x8000 dense GR windows over
+/// the active GPCs (same index as GR_GPC_WINDOW), with dense units mapped to
+/// physical GPCs via STATUS_OPT_GPC. The 621 gsp_ga10x image has a 12-slot
+/// dense capture variant advancing the window base by 0x8000 (c.lui a5,8 at
+/// FO 0x61181a) alongside the 8-slot 0x10000 variant the offsets were
+/// extracted from (~0x6126xx, a trace-only register-capture loop). Field proof
+/// on AD107 and GA104: a 0x10000 sweep skips odd dense units and aliases
+/// 0x512608 onto unit2 while hitting floorswept 0x522608/0x532608 past the
+/// active GPC count. GA100 (0x170) and Hopper (GH100) keep the legacy 0x10000
+/// 8-slot layout. Blackwell GB20x uses the 0x10000 window stride with dense
 /// active-GPC slots mapped through STATUS_OPT_GPC (5070 Ti active_mask=0x7e:
 /// slots 0..5 = GPC1..6) and PES relocated to 0x00822a78+4*physical_gpc
 /// (HAL 67-71).
@@ -9224,14 +9237,21 @@ fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
         }
         return;
     }
-    if fam == "turing" || fam == "ada" {
-        let turing = fam == "turing";
-        let (fam_label, status_base, status_gpc_addr, pes_base) = if turing {
+    let ga10x_dense = fam == "ampere" && is_ga10x_consumer_die(rd(0));
+    if fam == "turing" || fam == "ada" || ga10x_dense {
+        let (fam_label, status_base, status_gpc_addr, pes_base) = if fam == "turing" {
             (
                 "Turing",
                 TURING_STATUS_OPT_TPC_GPC0,
                 TURING_STATUS_OPT_GPC,
                 None,
+            )
+        } else if ga10x_dense {
+            (
+                "Ampere GA10x",
+                GR_PLAN_STATUS_BASE,
+                AMPADA_STATUS_OPT_GPC,
+                Some(GR_PLAN_PES_BASE),
             )
         } else {
             (
@@ -9246,7 +9266,7 @@ fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
         let active = cols.len();
         println!("--- gr_plan (PGRAPH planning plane per active GPC, {fam_label} dense 0x8000 stride; read-only) ---");
         println!("  note: word = base + 0x8000*unit; {fam_label} GR per-GPC windows are dense over the active GPCs");
-        println!("  (GR_GPC_WINDOW index; observed AD107/TU106: 0x512608=GPC2, 0x522608=unit4 floorswept). Columns");
+        println!("  (GR_GPC_WINDOW index; observed TU106/GA104/AD107: 0x512608=unit2, 0x522608=unit4 floorswept). Columns");
         println!(
             "  are dense units mapped to physical GPCs via STATUS_OPT_GPC(0x{:08x})={}{}.",
             status_gpc_addr,
@@ -20275,6 +20295,36 @@ mod tests {
             vec![(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6)]
         );
         dump_gr_plan(&rd, "blackwell-gb2");
+    }
+
+    #[test]
+    fn gr_plan_ampere_ga104_uses_dense_8000_stride_and_maps_active_gpcs() {
+        // GA104 2487 (6 GPC x 4 TPC, GPC0/1 disabled -> active GPC2..5):
+        // 0x8000 dense windows map slot0..3 -> GPC2..5 with PES per physical GPC.
+        assert!(is_ga10x_consumer_die(0xB740_00A1));
+        assert!(is_ga10x_consumer_die(0xB720_00A1));
+        assert!(is_ga10x_consumer_die(0xB770_00A1));
+        assert!(!is_ga10x_consumer_die(0x1700_00A1));
+        assert!(!is_ga10x_consumer_die(0));
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0xB740_00A1,
+            0x0082_0C1C => 0x0000_0043,
+            0x0082_0C40 => 0x0000_0031,
+            0x0082_0C44 => 0x0000_0031,
+            0x0082_0C48 => 0x0000_0030,
+            0x0082_0C4C => 0x0000_0030,
+            0x0082_0DC4 | 0x0082_0DC8 | 0x0082_0DCC | 0x0082_0DD0 => 4,
+            0x0050_0420 | 0x0050_8420 | 0x0051_0420 | 0x0051_8420 => 0x8000_0000,
+            0x0050_2608 | 0x0050_A608 => 0x0044_0003,
+            0x0051_2608 | 0x0051_A608 => 0x0044_0004,
+            0x0052_0420 | 0x0052_2608 => 0xBADF_2024,
+            _ => 0,
+        };
+        let (cols, status_gpc, mask_known, active_mask, full) =
+            dense_gr_plan_cols(&rd, AMPADA_STATUS_OPT_GPC);
+        assert_eq!((status_gpc, mask_known, active_mask, full), (0x43, true, 0x3c, 6));
+        assert_eq!(cols, vec![(0usize, 2usize), (1, 3), (2, 4), (3, 5)]);
+        dump_gr_plan(&rd, "ampere");
     }
 
     #[test]

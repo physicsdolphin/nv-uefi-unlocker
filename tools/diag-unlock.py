@@ -3125,20 +3125,29 @@ def _blackwell_gr_plan_cols(bar):
     return cols
 
 
+def _is_ga10x_consumer_die(boot0):
+    """Consumer Ampere GA10x dies (GA102/103/104/106/107) whose per-GPC GR
+    windows are field-proven 0x8000 dense over active GPCs. GA100 (0x170) stays
+    on the legacy 0x10000 sweep until measured directly."""
+    if boot0 in (0, 0xFFFF_FFFF) or badf_bucket(boot0) is not None:
+        return False
+    return ((boot0 >> 20) & 0xFFF) in (0xB72, 0xB73, 0xB74, 0xB76, 0xB77)
+
+
 def dump_gr_plan(bar, fam="ada"):
     """Read-only PGRAPH planning-plane per-slot sweep.
 
-    Turing and Ada use 0x8000 dense GR windows over the active GPCs (same
-    index as GR_GPC_WINDOW), with dense units mapped to physical GPCs via
-    STATUS_OPT_GPC; STATUS_TPC is read per physical GPC (Ada also reads PES
-    at 0x00820dbc+4*g). The 621 gsp_ga10x image has a 12-slot Ada capture
-    variant advancing the window base by 0x8000 alongside the 8-slot 0x10000
-    variant the offsets were extracted from (~0x6126xx, trace-only capture).
-    Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
-    its stride. Blackwell GB20x uses the 0x10000 window stride with dense
-    active-GPC slots mapped through STATUS_OPT_GPC (5070 Ti active_mask=0x7e:
-    slots 0..5 = GPC1..6) and PES relocated to 0x00822a78+4*physical_gpc
-    (HAL 67-71).
+    Turing, consumer Ampere (GA10x), and Ada use 0x8000 dense GR windows over
+    the active GPCs (same index as GR_GPC_WINDOW), with dense units mapped to
+    physical GPCs via STATUS_OPT_GPC; STATUS_TPC is read per physical GPC
+    (Ampere GA10x and Ada also read PES at 0x00820dbc+4*g). The 621 gsp_ga10x
+    image has a 12-slot dense capture variant advancing the window base by
+    0x8000 alongside the 8-slot 0x10000 variant the offsets were extracted from
+    (~0x6126xx, trace-only capture). GA100 (0x170) and Hopper (GH100) keep the
+    legacy 0x10000 8-slot layout. Blackwell GB20x uses the 0x10000 window
+    stride with dense active-GPC slots mapped through STATUS_OPT_GPC (5070 Ti
+    active_mask=0x7e: slots 0..5 = GPC1..6) and PES relocated to
+    0x00822a78+4*physical_gpc (HAL 67-71).
     """
     if fam.startswith("blackwell"):
         cols = _blackwell_gr_plan_cols(bar)
@@ -3184,13 +3193,18 @@ def dump_gr_plan(bar, fam="ada"):
         else:
             print("  note: gate(0x500420+0x10000*slot)=0 on all slots - RM takes the main path, conditional cluster not dumped")
         return
-    if fam in ("turing", "ada"):
-        turing = fam == "turing"
-        if turing:
+    ga10x_dense = fam == "ampere" and _is_ga10x_consumer_die(bar.rd(0))
+    if fam in ("turing", "ada") or ga10x_dense:
+        if fam == "turing":
             fam_label = "Turing"
             status_base = TURING_STATUS_OPT_TPC_GPC0
             status_gpc_addr = TURING_STATUS_OPT_GPC
             pes_base = None
+        elif ga10x_dense:
+            fam_label = "Ampere GA10x"
+            status_base = GR_PLAN_STATUS_BASE
+            status_gpc_addr = AMPADA_STATUS_OPT_GPC
+            pes_base = GR_PLAN_PES_BASE
         else:
             fam_label = "Ada"
             status_base = GR_PLAN_STATUS_BASE
@@ -3200,7 +3214,7 @@ def dump_gr_plan(bar, fam="ada"):
         active = len(cols)
         print(f"  --- gr_plan (PGRAPH planning plane per active GPC, {fam_label} dense 0x8000 stride; read-only) ---")
         print(f"  note: word = base + 0x8000*unit; {fam_label} GR per-GPC windows are dense over the active GPCs")
-        print("  (GR_GPC_WINDOW index; observed AD107/TU106: 0x512608=GPC2, 0x522608=unit4 floorswept). Columns")
+        print("  (GR_GPC_WINDOW index; observed TU106/GA104/AD107: 0x512608=unit2, 0x522608=unit4 floorswept). Columns")
         amtxt = (f" active_mask=0x{active_mask:x} active={active}/{full}"
                  if mask_known else " [unreadable; assuming full die]")
         print(f"  are dense units mapped to physical GPCs via STATUS_OPT_GPC(0x{status_gpc_addr:08x})={hx32(status_gpc)}{amtxt}.")
