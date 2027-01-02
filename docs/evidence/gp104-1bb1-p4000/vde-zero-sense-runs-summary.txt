@@ -1,0 +1,189 @@
+# Quadro P4000 (10de:1bb1, GP104GL) — Phase 3 Volatile Row 0/1 Zero-Sense & Two-Pass XVE SW_RESET Run Summary
+# Captured 2027-01-02 UTC on Linux 7.0.0-56-generic / NVIDIA proprietary 580.196.11 (Secure Boot OFF)
+# Volatile Linux /proc/driver/nvidia/registry (vbios=, 262,144 B / 0x40000 window) + Host XVE SW_RESET + Fundamental SBR
+# ZERO VBIOS EEPROM/flash writes, ZERO OTP fuse writes (FUSECTRL CMD=2 & 0x21004..0x2103f hard-banned), ZERO XVE GPU_RESET
+# Credits: Row 0/1 zero-sense sequence from @84634E1A607A & PR #653 (KenSoft); GP104 GTX 1070 replication by Muskwak (#630)
+# Redacted: raw PMU DMEM dumps, raw 16-byte trailer/MAC signature bytes, local paths, hostnames, and host services omitted.
+
+================================================================================
+COMMON HARDWARE INVARIANTS & VERIFIED ROW 0/1 SECURITY SHADOWS (P4000 STOCK)
+================================================================================
+Target BDF:       0000:10:00.0 (PCI 10de:1bb1 rev a1, SUBSYS 1028:11a3, PMC_BOOT_0=0x134000a1)
+Parent Root Port: 0000:00:01.1 (bridge ctrl 0x3e: 0x0012 -> 0x0052 -> 0x0012 for Fundamental SBR)
+Immutable VBIOS:  Images #0..#4 [0x00000..0x39e00] SHA-256 = 081786f6b7bd24ac8a3101f358e7f20677fb93fd84df9caf627802442592db66
+                  (Image #5 0x39e00..0x42800 contains mutable InfoROM BBX telemetry counters)
+Stock FUSECTRL:   0x00021000 = 0xc0040000
+Stock ROW01 (8):  0x211f8=1, 0x21218=1, 0x21324=4, 0x21434=1, 0x2163c=1, 0x21640=1, 0x21644=1, 0x21648=1
+Stock OPT/STAT:   OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2) STAT(gpc=0x31,tpc=[0x1f,0x01,0x00,0x00],nvenc=0x2)
+                  ENUM(gpc=3,fbp=4,rop=8) TSTG_INFO_1=0x00020080 (2 MiB L2)
+Stock NVENC0/1:   NVENC0 (0x1c8000): HWCFG=0x20408040 CPUCTL=0x00000020 SCTL=0x00003000 EXCI=0x00000000
+                  NVENC1 (0x1cc000): 0xbadf1301 (NV_PPRIV_SYS_PRI_ERROR_CODE_FECS_PRI_FLOORSWEEP)
+                  PTOP_DEVICE_INFO[21..26]: [21]=0x8848243e [22]=0x8000003b [23]=0x001c80cd
+                                            [24]=0x00000000 [25]=0x00000000 [26]=0x00000000
+
+Row 0/1 zero-sense prologue executed in early BIP3 (Slot 1: 0xcd5e..0xcdc2, 100 B; Slot 2: 0x8843..0x8862, 31 B):
+  1. [optional WR32 0x21040=0]
+  2. WR32 0x21000 (FUSECTRL) = 0x04000000  (PD_CTRL=1, CMD=IDLE)
+  3. WR32 0x21000 (FUSECTRL) = 0x04000003  (PD_CTRL=1, CMD=SENSE_CTRL; CMD=2 hard-banned)
+  4. INIT_TIME 5000 us (0x74 88 13)
+  5. WR32 0x21000 (FUSECTRL) = 0x00000000  (PD_CTRL=0, CMD=IDLE)
+  6. INIT_TIME 5000 us (0x74 88 13)
+  7. WR32 0x21040 (EN_SW_OVERRIDE) = 0x00000001
+  8. Target OPT_* monotonic-clear write(s)
+  9. Restore all 8 Row 0/1 security shadows to exact stock values [1, 1, 4, 1, 1, 1, 1, 1]
+ 10. Stock DEVINIT (PRI-ring enumeration 0x9188 + PGRAPH/PMC init + PTOP_SCRATCH1=2)
+
+================================================================================
+CONTROL: MATCHED STOCK 14-SM / 1-NVENC BASELINE (2027-01-02 UTC)
+================================================================================
+CUDA verifier (unprivileged sm_61 PTX %smid + exact libm fmaf + INT32 lane hash):
+  500 rounds x 65536 iters (64 blocks/SM x 128 threads = 448,000 blocks / 57,344,000 lanes):
+    CUDA SMs:       14/14 (missing=[], 32,000 blocks on every SM 0..13)
+    wrong_lanes:    0 (wall=13.55s)
+    FP32 median:    2269.0 GFLOPS (min=1613.0, max=2321.8)
+    memcpy control: 201.81 GB/s
+    Load telemetry: r1: 1202 MHz, 40C, 34.28 W | r251: 1657 MHz, 51C, 50.26 W | r500: 1683 MHz, 55C, 52.44 W
+NVENC 1920x1080 p4 (ffmpeg, 1 engine active):
+  Null-sink 3s (180 f/stream): 1x=153.1 fps (1.176s) | 2x=247.1 fps (1.457s) | 3x=240.9 fps (2.242s)
+  File 4x 4s (960 frames):     h264_nvenc=263.0 fps (3.651s, 1,289,242 B x4, rc=0)
+                               hevc_nvenc=336.7 fps (2.852s, 1,210,740 B x4, rc=0)
+
+================================================================================
+RUN Z1 (SINGLE-PASS): ROW 0/1 ZERO-SENSE + OPT_NVENC_DISABLE=0 (05:51, 06:02, 06:43 UTC)
+================================================================================
+Oracle (05:51:26Z):
+  vbios= 262,144 B -> EIO in 0.078s (RmInitAdapter 0x31:0xffff:2780), EN_SW=0, SCRATCH1=0
+  DMEM[0x04e0] & DMEM[0x0500] captured (+0x20 VDE shift); SBR restore PASS.
+Final single-pass (06:02:46Z & 06:43:44Z):
+  OPEN /dev/nvidia0 SUCCEEDED in 0.536s, zero GPCCS faults.
+  POST-OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 FUSECTRL=0xc0040000 EN_SW=0x1
+             ROW01=[0x1,0x1,0x4,0x1,0x1,0x1,0x1,0x1]
+             OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x0)
+             STAT(gpc=0x31,tpc=[0x1f,0x01,0x00,0x00],nvenc=0x0)
+             ENUM(gpc=3,fbp=4,rop=8) TSTG=0x00020080
+  DIAGNOSTIC (06:44Z, before & after unbuffered ffmpeg -loglevel debug):
+    PRE-FFMPEG  NVENC0 (0x1c8000): CPUCTL=0x00000010 HWCFG=0x20408040 SCTL=0x00003000 EXCI=0x00000000
+    PRE-FFMPEG  NVENC1 (0x1cc000): 0xbadf1301 (all reads; still PRI-floorswept!)
+    PRE-FFMPEG  PTOP[21..26]:      [21]=0x8848243e [22]=0x8000003b [23]=0x001c80cd
+                                   [24]=0x9080a63e [25]=0x8000003b [26]=0x041cc08d (NVENC1 appeared in PTOP!)
+    FFMPEG:     Printed through "Nvenc initialized successfully" -> "supports NVENC", then blocked
+                until SIGKILL (exit 137); zero Xid / NVRM errors in dmesg.
+    POST-FFMPEG NVENC0 CPUCTL=0x00000020; NVENC1 still 0xbadf1301.
+    CUDA 14/14: Remained 100% healthy (verified=True, wrong=0, memcpy=202.32 GB/s).
+  Fundamental SBR restore: PASS (back to stock OPT_NVENC=0x2, EN_SW=0x0).
+
+================================================================================
+RUN Z2: ROW 0/1 ZERO-SENSE + GPC1.TPC0 (14 -> 15 SM, STOCK NVENC0) (06:08 & 06:10 UTC)
+================================================================================
+Target write: WR32 0x21354 (OPT_TPC_DISABLE) = 0x0000001f (keeps OPT_NVENC_DISABLE=0x2)
+Oracle (06:08:39Z): EIO in 0.078s; DMEM[0x04e0/0x0500] captured; SBR PASS.
+Final (06:10:05Z):
+  OPEN /dev/nvidia0 SUCCEEDED in 0.537s, zero GPCCS faults.
+  POST-OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 FUSECTRL=0xc0040000 EN_SW=0x1
+             ROW01=[0x1,0x1,0x4,0x1,0x1,0x1,0x1,0x1]
+             OPT(gpc=0x1,tpc=0x1f,pes=0x7,nvenc=0x2)
+             STAT(gpc=0x31,tpc=[0x1f,0x00,0x00,0x00],nvenc=0x2)
+             ENUM(gpc=3,fbp=4,rop=8) GPC_FS=[0xbadf1300,0x00040005,0x00040005,0xbadf2023]
+             (logical GPC0_FS 0x502608 flipped 0x00040004 -> 0x00040005 = 5+5+5 = 15 SMs)
+In-OS verification (unprivileged):
+  CUDA SMs:       15/15 (missing=[], 32,000 blocks on every SM 0..14)
+  500 x 65536:    480,000 blocks / 61,440,000 lanes, wrong=0, wall=13.77s
+  FP32 median:    2392.8 GFLOPS (min=1767.2, max=2426.2) @ 1632 MHz (49-54C, 52.0 W)
+                  Clock-normalized: 1466.2 vs 1369.3 GFLOPS/GHz stock = +7.07% (ideal 15/14 = +7.14%)
+  memcpy control: 202.19 GB/s (+0.19% vs stock)
+  Stock NVENC0:   1x=151.7 fps | 2x=246.3 fps | 3x=238.7 fps (100% healthy)
+  Post-61M BAR0:  All registers intact; zero Xids in dmesg.
+  Fundamental SBR restore (06:15:41Z): PASS.
+
+================================================================================
+RUN Z3: ROW 0/1 ZERO-SENSE + FULL 20 SM (GPC0 + GPC1.TPC0 + PES, STOCK NVENC0) (06:22-06:30 UTC)
+================================================================================
+Target writes: ZM_SEQ 0x21350 (0, 0) [OPT_GPC=0, OPT_TPC=0] + WR32 0x21690=0 [OPT_PES=0]
+               (packed across Slot 1 100/100 B + Slot 2 28/31 B; keeps OPT_NVENC_DISABLE=0x2)
+Oracle (06:22:01Z): EIO in 0.078s; DMEM[0x04e0/0x0500] captured; SBR PASS.
+Final (06:23:16Z):
+  OPEN /dev/nvidia0 SUCCEEDED in 0.536s, zero GPCCS faults across all 4 GPCs.
+  POST-OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 FUSECTRL=0xc0040000 EN_SW=0x1
+             ROW01=[0x1,0x1,0x4,0x1,0x1,0x1,0x1,0x1]
+             OPT(gpc=0x0,tpc=0x0,pes=0x0,nvenc=0x2)
+             STAT(gpc=0x30,tpc=[0x00,0x00,0x00,0x00],nvenc=0x2)
+             ENUM(gpc=4,fbp=4,rop=8) TSTG=0x00020080
+             GPC_FS=[0x00040005,0x00040005,0x00040005,0x00040005] (5+5+5+5 = 20 SMs / 2560 cores)
+Initial 500 x 65536 verification + NVENC:
+  CUDA SMs:       20/20 (missing=[], 32,000 blocks on every SM 0..19)
+  Blocks / lanes: 640,000 blocks / 81,920,000 lanes, wrong=0, wall=15.77s
+  FP32 median:    2783.9 GFLOPS (min=2319.5, max=2838.7) @ 1442->1417 MHz (50-55C, 47.0-48.3 W)
+                  Raw gain: +22.69% at ~4 W lower board power than stock 14 SM @ 1657-1683 MHz
+                  Clock-normalized: 1930.6-1964.6 vs 1369.3 GFLOPS/GHz = +41.0% to +43.5% (ideal 20/14 = +42.86%)
+  memcpy control: 201.56 GB/s (-0.12% vs stock)
+  Stock NVENC0:   1x=151.8 fps | 2x=246.8 fps | 3x=239.0 fps (100% healthy)
+6-Pass Sustained Thermal Soak (6 consecutive 500 x 65536 runs, 96.04s total):
+  Pass 1/6: 640k blk / 81.92M lanes, wrong=0, 2783.7 GFLOPS (max 2946.3), 202.04 GB/s, 41->55C, 1442->1417 MHz, 46.4-48.2 W
+  Pass 2/6: 640k blk / 81.92M lanes, wrong=0, 2744.9 GFLOPS (max 2786.7), 201.94 GB/s, 49->61C, 1417 MHz,       46.1-48.4 W
+  Pass 3/6: 640k blk / 81.92M lanes, wrong=0, 2739.6 GFLOPS (max 3012.6), 202.86 GB/s, 57->66C, 1404->1392 MHz, 48.7-49.8 W
+  Pass 4/6: 640k blk / 81.92M lanes, wrong=0, 2738.7 GFLOPS (max 2982.3), 203.06 GB/s, 57->67C, 1404->1392 MHz, 45.6-47.6 W
+  Pass 5/6: 640k blk / 81.92M lanes, wrong=0, 2686.0 GFLOPS (max 2970.9), 199.27 GB/s, 62->70C, 1392 MHz,       47.7-50.2 W
+  Pass 6/6: 640k blk / 81.92M lanes, wrong=0, 2709.6 GFLOPS (max 2795.7), 202.13 GB/s, 60->69C, 1404 MHz,       46.2-46.4 W
+  Cumulative 20-SM total (initial + 6 soak): 4,480,000 blocks (224,000/SM), 573,440,000 lanes, wrong=0.
+  Post-soak BAR0 (06:30:51Z): All 4 GPCs & registers intact; zero Xids in dmesg.
+  Fundamental SBR restore (06:30:51Z): PASS.
+
+================================================================================
+RUN Z1-TWOPASS: TWO-PASS XVE SW_RESET UNLOCKS NVENC1 (1 -> 2 NVENC, STOCK 14 SM) (06:54-06:58 UTC)
+================================================================================
+Pass 1 (06:54:59Z): zs-nvenc1 final ROM (262,144 B) -> OPEN SUCCEEDED in 0.535s.
+  PASS1 NVENC0 (0x1c8000): HWCFG=0x20408040 CPUCTL=0x00000010 SCTL=0x00003000 EXCI=0x00000000
+  PASS1 NVENC1 (0x1cc000): 0xbadf1301 (still PRI-floorswept)
+  PASS1 PTOP[21..26]:      [21]=0x8848243e [22]=0x8000003b [23]=0x001c80cd
+                           [24]=0x9080a63e [25]=0x8000003b [26]=0x041cc08d
+Pass 2 (06:55:05Z): unload nvidia -> Host XVE SW_RESET -> pure stock VBIOS DEVINIT (Binary: "")!
+  PASS2 POST-SW_RESET: PMC=0x40002020 SCRATCH1=0x0 FUSECTRL=0xc0040000 EN_SW=0x1
+                       ROW01=[0x1,0x1,0x4,0x1,0x1,0x1,0x1,0x1]
+                       OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x0) STAT(...,nvenc=0x0)
+                       (Proves EN_SW=1, OPT_NVENC=0, STAT_NVENC=0, and all 8 ROW01 persist across XVE SW_RESET!)
+  PASS2 OPEN (pure stock VBIOS): SUCCEEDED in 0.759s, zero GPCCS faults.
+  PASS2 NVENC0 (0x1c8000): HWCFG=0x20408040 CPUCTL=0x00000010 SCTL=0x00003000 EXCI=0x00000000
+  PASS2 NVENC1 (0x1cc000): HWCFG=0x20408040 CPUCTL=0x00000010 SCTL=0x00003000 EXCI=0x00000000  <-- WOKE UP!
+In-OS NVENC + decode integrity verification (1920x1080 p4):
+  Null-sink 3s (180 f/stream): 1x=133.0 fps (1.353s, cold P8) | 2x=378.6 fps (0.951s, +53.2%) | 3x=427.3 fps (1.264s, +77.4%)
+  File 4x 4s (960 frames):     h264_nvenc=400.6 fps (2.397s, +52.3%, 1,289,242 B x4, 240/240 f decoded, 0 errors)
+                               hevc_nvenc=501.9 fps (1.913s, +49.1%, 1,210,740 B x4, 240/240 f decoded, 0 errors)
+  CUDA 14/14:                  verified=True, wrong=0, 2206.3 GFLOPS, memcpy=201.76 GB/s
+  POST-4X BAR0:                BOTH NVENC0 (0x1c8100=0x20, EXCI=0) AND NVENC1 (0x1cc100=0x20, EXCI=0) executed!
+  dmesg:                       Zero Xids, zero NVRM errors.
+  Fundamental SBR restore (06:58:28Z): PASS.
+
+================================================================================
+RUN FULL-DIE: COMBINED 20 SM + 2 NVENC (2-ROM TWO-PASS XVE SW_RESET) (07:05-07:11 UTC)
+================================================================================
+Pass 2 ROM oracle (07:05:10Z): stage4-full (46/100 B in Slot 1, NO zero-sense:
+  WR32 0x21040=1, 0x21350=0, 0x21354=0, 0x21690=0, 0x21414=0) -> EIO in 0.078s; SBR PASS.
+Combined Live Run (07:06:51Z):
+  Pass 1: zs-nvenc1 final ROM (zero-sense + OPT_NVENC=0 + restore 8 ROW01) -> OPEN 0.536s.
+  XVE SW_RESET: EN_SW=1, OPT_NVENC=0, STAT_NVENC=0, ROW01=[1,1,4,1,1,1,1,1] persisted.
+  Pass 2: stage4-full final ROM (NO zero-sense!) -> OPEN SUCCEEDED in 0.527s, zero GPCCS faults!
+          (Proves cleared Row 0/1 SW_OVERRIDE_FUSE bit 5 also persisted across XVE SW_RESET!)
+  PASS2 POST-OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 FUSECTRL=0xc0040000 EN_SW=0x1
+                   ROW01=[0x1,0x1,0x4,0x1,0x1,0x1,0x1,0x1]
+                   OPT(gpc=0x0,tpc=0x0,pes=0x0,nvenc=0x0)
+                   STAT(gpc=0x30,tpc=[0x00,0x00,0x00,0x00],nvenc=0x0)
+                   ENUM(gpc=4,fbp=4,rop=8) TSTG=0x00020080
+                   GPC_FS=[0x00040005,0x00040005,0x00040005,0x00040005]
+                   NVENC0 (0x1c8000): HWCFG=0x20408040 CPUCTL=0x10 SCTL=0x3000 EXCI=0x0
+                   NVENC1 (0x1cc000): HWCFG=0x20408040 CPUCTL=0x10 SCTL=0x3000 EXCI=0x0
+In-OS Verification (same boot, unprivileged):
+  Test 1 (verify_unlock_bench --expect-sm 20 --nvenc-test --cuda-verify 500x65536):
+    NVENC_1X/2X/3X (1080p p4): 149.3 fps | 374.5 fps (+51.6%) | 362.0 fps (+50.3%)
+    CUDA 20/20 SMs:            640,000 blocks (32,000/SM), 81,920,000 lanes, wrong=0, wall=15.92s
+    FP32 / memcpy:             2741.6 GFLOPS @ 1417->1404 MHz (58-62C, 45.6-49.7 W) | 202.19 GB/s
+  Test 2 (same-boot combined 20-SM 500x65536 + 4x 5s H.264/HEVC real-file encode & decode):
+    CUDA 20/20 SMs:            640,000 blocks, 81,920,000 lanes, wrong=0, 2782.1 GFLOPS, 202.21 GB/s (54-59C, 47-49 W)
+    h264_nvenc 4x (1200 f):    460.8 fps (2.604s), 1,556,652 B x4, 300/300 f decoded, 0 errors
+    hevc_nvenc 4x (1200 f):    575.9 fps (2.084s), 1,467,523 B x4, 300/300 f decoded, 0 errors
+    Note on overlap timing:    The 4.7s of NVENC encoding finished during the ~19s CPU lane-reference
+                               precomputation before the 15.84s GPU CUDA kernel started; this proves
+                               same-boot 20-SM + 2-NVENC functional coexistence (not GPU-time power overlap).
+  POST-TEST BAR0:              All 4 GPCs & registers intact; BOTH NVENC0 (0x1c8100=0x20, EXCI=0) AND
+                               NVENC1 (0x1cc100=0x20, EXCI=0); zero Xids / NVRM errors in dmesg.
+  State after test:            Left active in 20-SM + 2-NVENC state after verification (prior Z1, Z2, Z3,
+                               and Z1-TwoPass runs each completed verified Fundamental SBR stock restores).
