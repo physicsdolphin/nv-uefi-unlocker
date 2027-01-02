@@ -39,9 +39,10 @@ same-device-id sections share one bucket.
 
 Output schema nvuu-compat-profile/2. With --redact-local, the JSON uses
 log-1, log-2, ... in input order instead of source paths and omits DISK,
-PART and PDI-tagged rows. SHA-256 still covers each original input file.
-Review the remaining text, including notes and loader verdicts, before
-sharing. The original logs are unchanged.
+PART and PDI-tagged rows. In Windows PCI DEV rows, it masks the instance
+suffix and keeps the hardware ID. SHA-256 still covers each original input
+file. Review the remaining text, including notes and loader verdicts,
+before sharing. The original logs are unchanged.
 """
 
 import argparse
@@ -59,6 +60,10 @@ ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 STORAGE_ROW_RE = re.compile(r"^\s*(?:DISK|PART):", re.I)
 PDI_RE = re.compile(
     r"(?<![a-z0-9])(?:PDI[01]?(?![a-z0-9])|0x0*82034[48](?=\s*[:=/]))", re.I)
+
+# ssdiag 的 pci_lines() 在设备描述缺失时输出 PCI\硬件 ID\实例 ID (厂商:设备)。
+# 只隐藏实例部分，保留硬件 ID、末尾的厂商和设备号及原有行序。
+PCI_INSTANCE_RE = re.compile(r"^(PCI\\[^\\\s]+\\)\S+", re.I)
 
 # loader.log SAMPLE lines carry 32-bit register reads: "SAMPLE <name> = 0x<value> [bucket]"
 SAMPLE_RE = re.compile(r"SAMPLE\s+(.+?)\s*=\s*(0x[0-9a-fA-F]{1,8})\b(?:\s*\[(\w+)\])?")
@@ -267,7 +272,10 @@ def collect_inventory(path: str, platform: dict, gpus: dict,
                     platform[key] = m.group(1).strip()
             lm = INV_LIST_RE.match(line)
             if lm:
-                platform.setdefault(INV_LIST_KEYS[lm.group(1)], []).append(lm.group(2).strip())
+                kind, value = lm.group(1), lm.group(2).strip()
+                if redact_local and kind == "PCI DEV":
+                    value = PCI_INSTANCE_RE.sub(r"\1[redacted]", value)
+                platform.setdefault(INV_LIST_KEYS[kind], []).append(value)
                 continue
             m = INV_GPU_RE.match(line)
             if m:
@@ -454,8 +462,9 @@ def main() -> int:
                          "structured platform object instead")
     ap.add_argument("--note", default="", help="free-form context")
     ap.add_argument("--redact-local", action="store_true",
-                    help="omit DISK, PART and PDI-tagged rows and replace source paths "
-                         "with log-N labels in JSON. Review other text before sharing")
+                    help="omit DISK, PART and PDI-tagged rows, mask Windows PCI DEV "
+                         "instance suffixes and replace source paths with log-N labels "
+                         "in JSON. Review other text before sharing")
     ap.add_argument("--out", default="compat-profile.json")
     args = ap.parse_args()
     if os.path.exists(args.out) and any(os.path.samefile(args.out, path) for path in args.log):

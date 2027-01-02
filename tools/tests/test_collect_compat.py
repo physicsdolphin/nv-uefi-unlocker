@@ -110,6 +110,42 @@ class CollectCompatTests(unittest.TestCase):
         self.assertEqual((second["bdf"], second["driver"]), ("04:00.0", "621.01"))
         self.assertNotIn("private", json.dumps(profile))
 
+    def test_redact_local_masks_windows_pci_instance_suffix(self):
+        # ssdiag 查不到设备描述时会用完整的 PCI 实例路径。这里只用合成标识。
+        hardware = r"PCI\VEN_10DE&DEV_2487&SUBSYS_000110DE&REV_A1"
+        fallback = hardware + r"\4&SYNTHETIC&0&0010 (10de:2487)"
+        other = r"pci\ven_8086&dev_1234\LOCAL-INSTANCE (8086:1234)"
+        unchanged = [
+            "Display controller (10de:2487)",
+            "10de:2487 class 0x030000 BDF 0000:01:00.0",
+            hardware + " (10de:2487)",
+        ]
+        log = self.write_log([
+            "GPU 1 PCI: 10de:2487 BDF 01:00.0",
+            f"\x1b[36mPCI DEV:\x1b[0m {fallback}",
+            f"PCI DEV: {other}",
+            *[f"PCI DEV: {line}" for line in unchanged],
+            "PMC_BOOT_0 = 0xb74000a1",
+        ], "utf-16")
+        original = log.read_bytes()
+        full = self.profile_from_logs([log])
+        self.assertEqual(full["platform"]["pci_devices"], [fallback, other, *unchanged])
+
+        reduced = self.profile_from_logs([log], redact_local=True)
+        self.assertEqual(reduced["platform"]["pci_devices"], [
+            hardware + r"\[redacted] (10de:2487)",
+            r"pci\ven_8086&dev_1234\[redacted] (8086:1234)",
+            *unchanged,
+        ])
+        self.assertNotIn("SYNTHETIC", json.dumps(reduced))
+        self.assertNotIn("LOCAL-INSTANCE", json.dumps(reduced))
+        self.assertEqual(reduced["gpus"], full["gpus"])
+        gpu, = reduced["gpus"]
+        self.assertEqual(gpu["device_id"], "10de:2487")
+        self.assertEqual(gpu["fields"]["PMC_BOOT_0"]["value"], 0xb74000a1)
+        self.assertEqual(reduced["sources"][0]["sha256"], hashlib.sha256(original).hexdigest())
+        self.assertEqual(log.read_bytes(), original)
+
     def test_rejects_an_input_as_output(self):
         first = self.write_log(["GPU 1 PCI: 10de:2487"], "utf-8")
         second = self.write_log(["PMC_BOOT_0 = 0xb74000a1"], "utf-16")

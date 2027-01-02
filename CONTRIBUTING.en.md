@@ -22,7 +22,7 @@ To omit disk and partition inventory, GPU PDI readings and input filenames from 
 python tools/collect_compat.py --log ssdiag.txt --redact-local --out compat-profile.json
 ```
 
-For multiple logs from one boot, repeat `--log`. The profile labels them `log-1`, `log-2` in input order and keeps the SHA-256 of each original file. Review the remaining hardware details, notes and verdict text before sharing. The original logs still contain their identifiers.
+For multiple logs from one boot, repeat `--log`. The profile labels them `log-1`, `log-2` in input order and keeps the SHA-256 of each original file. If a Windows `PCI DEV:` row contains a device instance path, the export replaces the instance suffix with `[redacted]` and keeps the hardware ID. Review the remaining hardware details, notes and verdict text before sharing. The original logs still contain their identifiers.
 
 ## Before submitting code
 
